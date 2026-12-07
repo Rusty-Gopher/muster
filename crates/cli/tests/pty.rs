@@ -809,7 +809,7 @@ fn sr_03_a_process_inside_a_pane_cannot_reach_the_socket() {
     for n in 1..=2 {
         let text = std::fs::read_to_string(format!("{}{n}", out.display())).unwrap();
         assert!(
-            text.contains("did not answer") && !text.contains("main"),
+            text.starts_with("muster: ") && !text.contains("main") && !text.contains("shell"),
             "{n}: {text}"
         );
     }
@@ -853,4 +853,106 @@ fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
     a.prefix("o");
     a.wait_bar("no session is waiting");
     assert_eq!(a.bells, 1);
+}
+
+fn setup(home: &std::path::Path, answer: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .args(["setup", "claude"])
+        .env("HOME", home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(answer.as_bytes())
+        .unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn fr_16_setup_shows_the_diff_and_writes_only_after_yes() {
+    let home = dir("fr16");
+    let settings = home.join(".claude/settings.json");
+    let script = home.join(".config/muster/claude-status.sh");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(&settings, "{\"model\": \"keep-me\"}\n").unwrap();
+    for answer in ["n\n", "\n", "", "maybe\n"] {
+        let out = setup(&home, answer);
+        assert!(
+            out.contains("+     \"Stop\": [") && out.contains("Nothing was changed."),
+            "{out}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&settings).unwrap(),
+            "{\"model\": \"keep-me\"}\n"
+        );
+        assert!(!script.exists());
+    }
+    let out = setup(&home, "y\n");
+    assert!(
+        out.contains("Write these changes?") && out.contains("Done."),
+        "{out}"
+    );
+    let text = std::fs::read_to_string(&settings).unwrap();
+    assert!(text.contains("\"model\": \"keep-me\"") && text.contains("claude-status.sh' blocked"));
+    assert_eq!(
+        std::fs::read_to_string(home.join(".claude/settings.json.before-muster")).unwrap(),
+        "{\"model\": \"keep-me\"}\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(setup(&home, "y\n").contains("already set up"));
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+
+    std::fs::write(&settings, "{ broken").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .args(["setup", "claude"])
+        .env("HOME", &home)
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("line 1"));
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "{ broken");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn fr_13_the_installed_hook_script_sets_the_status_from_a_child_without_a_terminal() {
+    let s = server("fr13");
+    let mut a = attach(&s, hello(100, 30));
+    let script = s.dir.join("status.sh");
+    std::fs::write(
+        &script,
+        include_str!("../src/setup.rs")
+            .split("r#\"")
+            .nth(1)
+            .unwrap()
+            .split("\"#")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let hook = |state: &str, env: &str| {
+        format!(
+            "{env} python3 -c \"import subprocess; subprocess.run(['sh', '{}', '{state}'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)\"",
+            script.display()
+        )
+    };
+    a.keys(&format!("{}; echo fin$((1+1))\r", hook("blocked", "")));
+    a.wait_for("fin2");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell [blocked] *\n");
+    a.keys(&format!("{}; echo end$((1+1))\r", hook("done", "MUSTER=")));
+    a.wait_for("end2");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell [blocked] *\n");
 }

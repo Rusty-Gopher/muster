@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod json;
+mod setup;
+
 use muster_proto::{ClientMsg, ServerMsg, read_body, socket_path};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -15,6 +18,7 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
   muster kill-server   stop the server and every pane
   muster --version
   muster --help
@@ -124,6 +128,7 @@ fn main() -> ExitCode {
         },
         ["attach"] => attach(false),
         ["ls"] => list(),
+        ["setup", "claude"] => setup::claude(&mut std::io::stdin().lock(), &mut std::io::stdout()),
         ["kill-server"] => sock()
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))
             .and_then(|mut s| {
