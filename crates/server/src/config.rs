@@ -218,6 +218,8 @@ pub struct Config {
     pub theme: Theme,
     /// Program and arguments that take the text to copy on stdin.
     pub clipboard: Option<Vec<String>>,
+    /// Program and arguments that open a web link given as the last argument.
+    pub opener: Option<Vec<String>>,
     /// The `ssh` program; the system one when unset.
     pub ssh: Option<String>,
     pub bell: bool,
@@ -253,6 +255,7 @@ impl Default for Config {
                 dim: Color::Indexed(244),
             },
             clipboard: None,
+            opener: None,
             ssh: None,
             bell: true,
             hosts: Vec::new(),
@@ -507,6 +510,13 @@ impl Config {
                 }
                 ("clipboard", Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_str) => {
                     c.clipboard = Some(
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect(),
+                    )
+                }
+                ("opener", Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_str) => {
+                    c.opener = Some(
                         a.iter()
                             .filter_map(|v| v.as_str().map(String::from))
                             .collect(),

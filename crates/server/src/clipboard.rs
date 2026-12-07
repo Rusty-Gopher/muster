@@ -18,6 +18,31 @@ fn find(name: &str) -> Option<String> {
         .find(|p| Path::new(p).is_file())
 }
 
+/// The program that opens a web link: the user's own command, or `xdg-open` from a fixed system directory.
+pub fn opener(configured: &Option<Vec<String>>) -> Option<Vec<String>> {
+    configured
+        .clone()
+        .or_else(|| find("xdg-open").map(|p| vec![p]))
+}
+
+/// Starts the opener with the link as its last argument. Nothing is passed through a shell.
+pub fn open(mut command: Vec<String>, env: &[(String, String)], url: String) -> bool {
+    if command.is_empty() || !(url.starts_with("https://") || url.starts_with("http://")) {
+        return false;
+    }
+    let program = command.remove(0);
+    let mut cmd = Command::new(program);
+    cmd.args(command)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (k, v) in env.iter().filter(|(k, _)| PASSED.contains(&k.as_str())) {
+        cmd.env(k, v);
+    }
+    cmd.spawn().is_ok()
+}
+
 /// Picks the helper: the user's own command, or a known tool from a fixed system directory.
 pub fn helper(configured: &Option<Vec<String>>, env: &[(String, String)]) -> Option<Vec<String>> {
     if let Some(c) = configured {

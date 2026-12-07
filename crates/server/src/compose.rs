@@ -412,6 +412,17 @@ pub fn compose(s: &State) -> Screen {
                 .collect();
             overlay(&mut lines, x0, cols, rows, "workspaces", &body, s);
         }
+        Ui::OpenLink(url) => {
+            let width = cols.saturating_sub(8).max(8);
+            let chars: Vec<char> = url.chars().collect();
+            let mut body: Vec<(String, bool)> = chars
+                .chunks(width)
+                .map(|c| (c.iter().collect(), false))
+                .collect();
+            body.push((String::new(), false));
+            body.push(("y opens it, any other key cancels".into(), false));
+            overlay(&mut lines, x0, cols, rows, "open this link?", &body, s);
+        }
         Ui::Goto { filter, sel } => {
             let body: Vec<(String, bool)> = s
                 .goto_entries(filter)

@@ -271,6 +271,8 @@ pub enum Ui {
         filter: String,
         sel: usize,
     },
+    /// Asks before opening this link (SR-11).
+    OpenLink(String),
 }
 
 /// What the pointer is dragging.
@@ -288,6 +290,7 @@ pub enum Effect {
     Reload,
     Copy(String),
     EditScrollback,
+    OpenLink(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -763,6 +766,11 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::OpenLink(url) => {
+                if matches!(key, Key::Char('y') | Key::Char('Y')) {
+                    fx.push(Effect::OpenLink(url));
+                }
+            }
             Ui::Goto {
                 mut filter,
                 mut sel,
@@ -1450,6 +1458,16 @@ impl State {
         let Some(p) = t.pane_mut(id) else { return };
         let modes = p.term.modes();
         let wants = modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0;
+        if !m.release && m.button == 16 {
+            let (line, col) = (
+                (m.y - r.y) as i32 - p.term.offset() as i32,
+                (m.x - r.x) as usize,
+            );
+            if let Some(url) = p.term.link_at(line, col) {
+                self.ui = Ui::OpenLink(url);
+            }
+            return;
+        }
         if !wants && press && m.button == 0 {
             let start = (
                 (m.y - r.y) as i32 - p.term.offset() as i32,
@@ -1706,6 +1724,59 @@ mod tests {
         assert!(
             s.on_tokens(vec![m(0, 30, 0, false), m(0, 30, 0, true)], none)
                 .is_empty()
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tr_18_sr_11_a_link_opens_only_after_ctrl_click_and_a_yes() {
+        let (mut s, rx) = state(
+            b"go to https://example.com/path now \x1b]8;;javascript:alert(1)\x07bad\x1b]8;;\x07",
+        );
+        let none =
+            &mut |_: &State, _: Launch| -> io::Result<PaneRt> { Err(io::Error::other("no")) };
+        let m = |button, x| {
+            Token::Mouse(Mouse {
+                button,
+                x,
+                y: 0,
+                release: false,
+            })
+        };
+        assert!(
+            s.on_tokens(
+                vec![
+                    m(0, 24 + 10),
+                    Token::Mouse(Mouse {
+                        button: 0,
+                        x: 34,
+                        y: 0,
+                        release: true
+                    })
+                ],
+                none
+            )
+            .is_empty()
+        );
+        assert_eq!(s.ui, Ui::Normal);
+        s.on_tokens(vec![m(16, 24 + 36)], none);
+        assert_eq!(s.ui, Ui::Normal);
+        s.on_tokens(vec![m(16, 24 + 10)], none);
+        assert_eq!(s.ui, Ui::OpenLink("https://example.com/path".into()));
+        assert!(
+            s.on_tokens(vec![Token::Raw(b"n".to_vec())], none)
+                .is_empty()
+        );
+        assert_eq!(s.ui, Ui::Normal);
+        s.on_tokens(vec![m(16, 24 + 10)], none);
+        assert!(
+            s.on_tokens(vec![Token::Raw(b"\r".to_vec())], none)
+                .is_empty()
+        );
+        s.on_tokens(vec![m(16, 24 + 10)], none);
+        assert_eq!(
+            s.on_tokens(vec![Token::Raw(b"y".to_vec())], none),
+            vec![Effect::OpenLink("https://example.com/path".into())]
         );
         assert!(rx.try_recv().is_err());
     }

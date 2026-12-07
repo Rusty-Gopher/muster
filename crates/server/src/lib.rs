@@ -794,6 +794,14 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     g.full = true;
                 }
                 Effect::Copy(text) => send_to_clipboard(sh, text),
+                Effect::OpenLink(url) => {
+                    let mut g = sh.lock();
+                    let started = clipboard::opener(&g.state.config.opener)
+                        .is_some_and(|c| clipboard::open(c, &g.state.env, url));
+                    if !started {
+                        g.state.message = Some("no program to open links; install xdg-utils or set opener in the config".into());
+                    }
+                }
                 Effect::EditScrollback => {
                     let mut g = sh.lock();
                     if let Err(e) = edit_scrollback(sh, &mut g.state) {

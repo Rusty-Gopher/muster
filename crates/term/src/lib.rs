@@ -21,6 +21,8 @@ const MAX_REPLIES_PER_FEED: usize = 4096;
 const MAX_OSC: usize = 4096;
 const MAX_TITLE: usize = 64;
 const MAX_COPY: usize = 100_000;
+const MAX_LINK: usize = 2048;
+const MAX_WRAP: i32 = 32;
 const STATUS_PREFIX: &[u8] = b"7717;state=";
 const MAX_STATUS: usize = 24;
 const STATUS_PER_SECOND: u32 = 20;
@@ -474,6 +476,49 @@ impl Pane {
             .collect()
     }
 
+    /// The web link at a cell: one a program attached to the text, or an http(s) address printed there.
+    pub fn link_at(&self, line: i32, col: usize) -> Option<String> {
+        if line < self.term.topmost_line().0
+            || line > self.term.bottommost_line().0
+            || col >= self.term.columns()
+        {
+            return None;
+        }
+        let url = match self.term.grid()[Line(line)][Column(col)].hyperlink() {
+            Some(link) => link.uri().to_string(),
+            None => {
+                // A long address wraps over several rows; read the whole wrapped line.
+                let (mut first, mut last) = (line, line);
+                while first > line - MAX_WRAP && self.line_wraps(first - 1) {
+                    first -= 1;
+                }
+                while last < line + MAX_WRAP && self.line_wraps(last) {
+                    last += 1;
+                }
+                let cells: Vec<char> = (first..=last).flat_map(|l| self.line_text(l)).collect();
+                let col = (line - first) as usize * self.term.columns() + col;
+                let stop = |c: &char| c.is_whitespace() || "\"<>'`\0".contains(*c);
+                if cells.get(col).is_none_or(stop) {
+                    return None;
+                }
+                let start = cells[..col].iter().rposition(stop).map_or(0, |i| i + 1);
+                let end = cells[col..]
+                    .iter()
+                    .position(stop)
+                    .map_or(cells.len(), |i| col + i);
+                let word: String = cells[start..end].iter().collect();
+                let from = word.find("https://").or_else(|| word.find("http://"))?;
+                word[from..]
+                    .trim_end_matches(['.', ',', ')', ']', ';', ':', '!', '?'])
+                    .to_string()
+            }
+        };
+        let ok = (url.starts_with("https://") || url.starts_with("http://"))
+            && url.len() <= MAX_LINK
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace());
+        ok.then_some(url)
+    }
+
     /// True when the line continues on the next one without a line break.
     pub fn line_wraps(&self, line: i32) -> bool {
         line >= self.term.topmost_line().0
@@ -737,6 +782,39 @@ mod tests {
         assert_eq!(p.offset(), 50);
         p.scroll_bottom();
         assert_eq!(p.offset(), 0);
+    }
+
+    #[test]
+    fn tr_18_sr_11_links_are_found_and_only_web_links_count() {
+        let mut p = Pane::new(60, 6, 10);
+        p.feed(b"see https://example.com/a?b=1), ok\r\n\x1b]8;;https://hidden.example/x\x07click here\x1b]8;;\x07 \x1b]8;;file:///etc/passwd\x07local\x1b]8;;\x07\r\njavascript:alert(1) ftp://x.y http://plain.test.");
+        assert_eq!(
+            p.link_at(0, 10).as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            p.link_at(0, 4).as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(p.link_at(0, 1), None);
+        assert_eq!(p.link_at(0, 31), None);
+        assert_eq!(p.link_at(1, 3).as_deref(), Some("https://hidden.example/x"));
+        assert_eq!(p.link_at(1, 12), None);
+        assert_eq!(p.link_at(2, 3), None);
+        assert_eq!(p.link_at(2, 22), None);
+        assert_eq!(p.link_at(2, 35).as_deref(), Some("http://plain.test"));
+        assert_eq!(p.link_at(99, 0), None);
+        let mut w = Pane::new(20, 6, 10);
+        w.feed(b"x https://example.com/a/very/long/path/that/wraps.html y");
+        for (line, col) in [(0, 5), (1, 3), (2, 10)] {
+            assert_eq!(
+                w.link_at(line, col).as_deref(),
+                Some("https://example.com/a/very/long/path/that/wraps.html"),
+                "{line},{col}"
+            );
+        }
+        assert_eq!(w.link_at(0, 0), None);
+        assert_eq!(p.link_at(0, 999), None);
     }
 
     #[test]

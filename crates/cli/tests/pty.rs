@@ -1350,3 +1350,39 @@ fn fr_26_scrollback_opens_in_the_editor_from_a_private_file_that_is_removed() {
     assert!(!std::path::Path::new(path.trim()).exists());
     assert_eq!(list(&s), "main (current)\n  1 shell *\n");
 }
+
+#[test]
+fn tr_18_sr_11_ctrl_click_shows_the_whole_link_and_opens_it_only_on_yes() {
+    let d = dir("tr18");
+    let config = format!(
+        "opener = [\"/bin/sh\", \"-c\", \"echo \\\"$0\\\" >> '{}'\"]\n[sidebar]\nvisible = false\n",
+        d.join("opened").display()
+    );
+    let s = server_with("tr18s", &config);
+    let mut a = attach(&s, hello(100, 30));
+    let long = format!("https://example.com/{}/end", "segment/".repeat(20));
+    a.keys(&format!("clear; echo '{long}'; printf '\\033]8;;https://real.example/target\\007friendly text\\033]8;;\\007\\n'\r"));
+    a.wait_for("friendly text\n");
+    let row = a
+        .screen
+        .iter()
+        .position(|l| l.starts_with("friendly text"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m"));
+    a.settle();
+    assert!(!a.text().contains("open this link?"));
+    a.keys(&format!("\x1b[<16;3;{row}M"));
+    a.wait_for("open this link?");
+    assert!(a.text().contains("https://real.example/target"));
+    a.keys("n");
+    a.settle();
+    assert!(!d.join("opened").exists() && !a.text().contains("open this link?"));
+    a.keys("\x1b[<16;30;1M");
+    a.wait_for("open this link?");
+    let shown: String = a.screen.iter().map(|l| l.trim()).collect();
+    assert!(shown.contains(&long), "{shown}");
+    a.keys("y");
+    assert_eq!(wait_file(&d.join("opened")).trim(), long);
+    std::fs::remove_dir_all(&d).unwrap();
+}
