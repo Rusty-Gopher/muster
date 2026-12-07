@@ -50,6 +50,13 @@ fn sysctl(path: &str) -> Option<i64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+// The server hides /proc/<pid>/exe from us, so compare ages instead.
+fn older_than_this_binary(sock: &Path) -> bool {
+    let started = std::fs::metadata(sock).and_then(|m| m.modified());
+    let installed = std::fs::metadata("/proc/self/exe").and_then(|m| m.modified());
+    matches!((started, installed), (Ok(s), Ok(i)) if s < i)
+}
+
 pub fn run(session: &str) -> Report {
     let mut r = Report::default();
     let uid = rustix::process::getuid();
@@ -72,6 +79,9 @@ pub fn run(session: &str) -> Report {
             r.private("socket", &sock, uid, 0o600);
             r.private("server log", &sock.with_extension("log"), uid, 0o600);
             match UnixStream::connect(&sock) {
+                Ok(_) if older_than_this_binary(&sock) => r.warn(format!(
+                    "server for session {session} was started before this muster was installed and still runs the old build; panes keep working, `muster kill-server` then `muster` switches"
+                )),
                 Ok(_) => r.ok(format!("server for session {session} is running")),
                 Err(_) => r.info(format!("no server is running for session {session}")),
             }

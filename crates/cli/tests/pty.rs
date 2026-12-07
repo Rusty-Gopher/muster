@@ -1530,6 +1530,32 @@ fn sr_27_doctor_reports_modes_config_clipboard_and_ssh_warnings() {
     std::fs::set_permissions(s.dir.join("muster"), std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+#[test]
+fn tr_20_doctor_says_when_the_server_is_older_than_the_binary() {
+    let s = server("tr20doctor");
+    let (_, out) = muster(&s.dir, &["doctor"]);
+    assert!(
+        out.contains("ok    server for session default is running"),
+        "{out}"
+    );
+    let copy = s.dir.join("muster-new");
+    std::fs::copy(env!("CARGO_BIN_EXE_muster"), &copy).unwrap();
+    let out = Command::new(&copy)
+        .arg("doctor")
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("XDG_CONFIG_HOME", &s.dir)
+        .env("HOME", &s.dir)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.contains(
+            "warn  server for session default was started before this muster was installed"
+        ),
+        "{out}"
+    );
+}
+
 fn proc_field(pid: u32, file: &str, key: &str) -> u64 {
     let text = std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap();
     text.lines()
