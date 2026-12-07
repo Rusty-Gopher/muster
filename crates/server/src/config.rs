@@ -118,7 +118,7 @@ impl Default for Config {
                 .filter_map(|(a, _, k, _)| Some((keys::parse(k)?, *a)))
                 .collect(),
             theme: Theme {
-                accent: Color::Indexed(4),
+                accent: Color::Indexed(12),
                 bar_fg: Color::Indexed(15),
                 bar_bg: Color::Indexed(236),
                 dim: Color::Indexed(244),

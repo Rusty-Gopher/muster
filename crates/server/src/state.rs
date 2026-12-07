@@ -74,8 +74,27 @@ impl Tab {
         match &self.name {
             Some(n) => n.clone(),
             None if self.pane.title.is_empty() => "shell".into(),
-            None => self.pane.title.clone(),
+            None => short_title(&self.pane.title),
         }
+    }
+}
+
+/// Shells set titles like `user@host: ~/src/app`; the last folder is what tells tabs apart.
+fn short_title(title: &str) -> String {
+    match title.split_once(": ") {
+        Some((who, path)) if who.contains('@') && !who.contains(' ') => {
+            let last = path
+                .trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or(path);
+            if last.is_empty() {
+                path.to_string()
+            } else {
+                last.to_string()
+            }
+        }
+        _ => title.to_string(),
     }
 }
 
@@ -711,6 +730,21 @@ mod tests {
             })],
             &mut |_, _| Err(io::Error::other("no")),
         );
+    }
+
+    #[test]
+    fn tr_17_shell_titles_are_shortened_to_the_folder() {
+        for (title, label) in [
+            ("me@box: ~/src/app", "app"),
+            ("me@box: ~", "~"),
+            ("me@box: /", "/"),
+            ("me@box: /srv/www/", "www"),
+            ("✳ Claude Code", "✳ Claude Code"),
+            ("vim: notes.txt", "vim: notes.txt"),
+            ("a b@c: /x/y", "a b@c: /x/y"),
+        ] {
+            assert_eq!(short_title(title), label, "{title}");
+        }
     }
 
     #[test]
