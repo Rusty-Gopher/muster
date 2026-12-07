@@ -9,6 +9,7 @@ pub mod copy;
 pub mod input;
 pub mod keys;
 pub mod layout;
+pub mod ssh;
 pub mod state;
 
 use compose::compose;
@@ -20,7 +21,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::process::DumpableBehavior;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
-use state::{Effect, PaneRt, State};
+use state::{Effect, Launch, PaneRt, State};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -122,19 +123,25 @@ pub fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
-/// Runs in the pane process: takes the terminal, then becomes the login shell.
-pub fn pane_helper(shell: &str) -> io::Error {
+/// Runs in the pane process: takes the terminal, then becomes the login shell or the given program.
+pub fn pane_helper(shell: Option<&str>, program: &[&str]) -> io::Error {
     if let Err(e) = rustix::process::setsid() {
         return e.into();
     }
     if let Err(e) = rustix::process::ioctl_tiocsctty(io::stdin()) {
         return e.into();
     }
-    let name = Path::new(shell)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("sh");
-    Command::new(shell).arg0(format!("-{name}")).exec()
+    match (shell, program.split_first()) {
+        (Some(shell), _) => {
+            let name = Path::new(shell)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("sh");
+            Command::new(shell).arg0(format!("-{name}")).exec()
+        }
+        (None, Some((program, args))) => Command::new(program).args(args).exec(),
+        (None, None) => io::Error::other("nothing to run"),
+    }
 }
 
 /// Creates or checks `$XDG_RUNTIME_DIR/muster` (SR-1).
@@ -283,6 +290,20 @@ pub fn run() -> Result<(), String> {
         sock,
         _lock: lock,
     });
+    {
+        let sh = sh.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let mut g = sh.lock();
+                if g.state.settle_activity() {
+                    g.dirty = true;
+                    drop(g);
+                    sh.wake.notify_all();
+                }
+            }
+        });
+    }
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let allowed = rustix::net::sockopt::socket_peercred(&stream)
@@ -306,7 +327,7 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<PaneRt> {
+fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt> {
     let (cols, rows) = (st.area().w, st.area().h);
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     grantpt(&master)?;
@@ -332,7 +353,16 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         .unwrap_or_else(|| "/bin/sh".into());
     // /proc/self/exe still names the running binary after an upgrade replaces the file.
     let mut cmd = Command::new("/proc/self/exe");
-    cmd.arg("__pane").arg(&shell);
+    match &launch.host {
+        Some(host) => {
+            let args = ssh::command(&st.config.ssh, host)
+                .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
+            cmd.arg("__pane").arg("exec").args(args);
+        }
+        None => {
+            cmd.arg("__pane").arg("shell").arg(&shell);
+        }
+    }
     for (k, _) in std::env::vars_os() {
         let k = k.to_string_lossy().into_owned();
         if SCRUB_ENV.contains(&k.as_str()) || SCRUB_PREFIX.iter().any(|p| k.starts_with(p)) {
@@ -348,7 +378,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         .env("COLORTERM", "truecolor")
         .env("MUSTER", "1");
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(dir) = cwd.or(home).filter(|p| p.is_dir()) {
+    if let Some(dir) = launch.cwd.clone().or(home).filter(|p| p.is_dir()) {
         cmd.current_dir(dir);
     }
     // Held across the spawn so the reaper cannot collect the shell before it is registered.
@@ -413,7 +443,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         }
         drop((reader, replies));
         let mut g = sh.lock();
-        let empty = g.state.remove_pane(id);
+        let empty = !g.state.pane_died(id) && g.state.remove_pane(id);
         g.dirty = true;
         g.full = true;
         drop(g);
@@ -435,6 +465,10 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         pid,
         alive,
         status: Status::Unknown,
+        host: launch.host,
+        dead: false,
+        active: false,
+        last_output: Instant::now(),
     })
 }
 

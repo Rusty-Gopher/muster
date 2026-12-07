@@ -107,6 +107,18 @@ impl Node {
         }
     }
 
+    /// Renames a leaf; used when a pane is restarted in place.
+    pub fn replace(&mut self, old: u64, new: u64) {
+        match self {
+            Node::Leaf(id) if *id == old => *id = new,
+            Node::Leaf(_) => {}
+            Node::Split { a, b, .. } => {
+                a.replace(old, new);
+                b.replace(old, new);
+            }
+        }
+    }
+
     /// Puts `new` beside or below the leaf `target`.
     pub fn split(&mut self, target: u64, side_by_side: bool, new: u64) -> bool {
         match self {

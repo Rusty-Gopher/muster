@@ -15,12 +15,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
 
 const MAX_NAME: usize = 64;
 const MAX_TABS: usize = 64;
 const MAX_PANES: usize = 16;
 const WHEEL_LINES: i32 = 3;
 const RESIZE_STEP: u16 = 50;
+const ACTIVE_FOR: Duration = Duration::from_secs(3);
 
 pub struct PaneRt {
     pub id: u64,
@@ -32,6 +34,20 @@ pub struct PaneRt {
     /// Cleared once the shell has been reaped, after which `pid` may belong to another process.
     pub alive: Arc<AtomicBool>,
     pub status: Status,
+    /// Set for a pane that runs `ssh` to this host.
+    pub host: Option<String>,
+    /// The SSH program ended; the pane waits for reconnect or close (FR-18).
+    pub dead: bool,
+    /// Printed something recently while not shown (FR-15).
+    pub active: bool,
+    pub last_output: Instant,
+}
+
+/// What a new pane runs.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub cwd: Option<PathBuf>,
+    pub host: Option<String>,
 }
 
 impl PaneRt {
@@ -123,6 +139,7 @@ impl Tab {
     pub fn label(&self) -> String {
         match (&self.name, self.pane(self.focus)) {
             (Some(n), _) => n.clone(),
+            (None, Some(PaneRt { host: Some(h), .. })) => h.clone(),
             (None, Some(p)) if !p.title.is_empty() => short_title(&p.title),
             _ => "shell".into(),
         }
@@ -141,6 +158,19 @@ impl Tab {
             .map(|p| p.status)
             .max_by_key(|s| rank(*s))
             .unwrap_or_default()
+    }
+
+    pub fn dead(&self) -> bool {
+        self.panes.iter().any(|p| p.dead)
+    }
+
+    pub fn active(&self) -> bool {
+        self.panes.iter().any(|p| p.active)
+    }
+
+    /// The host of the focused pane, when it is an SSH pane.
+    pub fn host(&self) -> Option<&str> {
+        self.pane(self.focus).and_then(|p| p.host.as_deref())
     }
 
     /// Where each visible pane and border goes inside `area`.
@@ -212,6 +242,11 @@ pub enum Ui {
     Picker(usize),
     Copy,
     Resize,
+    Hosts {
+        all: Vec<String>,
+        filter: String,
+        sel: usize,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -236,7 +271,7 @@ pub struct Noted {
     pub redraw: bool,
 }
 
-pub type Spawn<'a> = &'a mut dyn FnMut(&State, Option<PathBuf>) -> io::Result<PaneRt>;
+pub type Spawn<'a> = &'a mut dyn FnMut(&State, Launch) -> io::Result<PaneRt>;
 
 pub struct State {
     pub workspaces: Vec<Workspace>,
@@ -386,6 +421,7 @@ impl State {
                 } else {
                     String::new()
                 };
+                let state = if t.dead() { " [disconnected]" } else { state };
                 out.push_str(&format!(
                     "  {} {}{panes}{state}{}\n",
                     ti + 1,
@@ -400,7 +436,7 @@ impl State {
     /// Opens the first workspace when a client attaches to an empty server.
     pub fn ensure_first(&mut self, spawn: Spawn) -> io::Result<()> {
         if self.workspaces.is_empty() {
-            let pane = spawn(self, None)?;
+            let pane = spawn(self, Launch::default())?;
             self.workspaces.push(Workspace {
                 name: "main".into(),
                 tabs: vec![Tab::new(pane)],
@@ -413,8 +449,17 @@ impl State {
 
     /// Records what a pane asked for: title, status (SR-5) and clipboard text (SR-8).
     pub fn note(&mut self, id: u64, notes: Notes) -> Noted {
-        let allow = self.config.osc52_write;
         let hidden = !self.visible(id);
+        let bell_on = self.config.bell;
+        let allow = self.config.osc52_write
+            && self
+                .locate(id)
+                .and_then(|(wi, ti)| self.workspaces[wi].tabs[ti].pane(id))
+                .is_some_and(|p| {
+                    p.host
+                        .as_ref()
+                        .is_none_or(|h| self.config.host(h).clipboard)
+                });
         let label = self
             .locate(id)
             .map(|(wi, ti)| self.workspaces[wi].tabs[ti].label());
@@ -422,13 +467,18 @@ impl State {
         let Some(pane) = self.pane_mut(id) else {
             return out;
         };
+        pane.last_output = Instant::now();
+        if hidden && !pane.active && pane.status == Status::Unknown {
+            pane.active = true;
+            out.redraw = true;
+        }
         if let Some(t) = notes.title {
             out.redraw = pane.title != t;
             pane.title = t;
         }
         if let Some(s) = notes.status.filter(|s| *s != pane.status) {
             out.redraw = true;
-            out.bell = s == Status::Blocked && hidden;
+            out.bell = s == Status::Blocked && hidden && bell_on;
             pane.status = s;
             if let Some(name) = label.filter(|_| out.bell) {
                 self.message = Some(format!("waiting for you: {name}"));
@@ -436,6 +486,82 @@ impl State {
         }
         out.copy = notes.copy.filter(|_| allow);
         out
+    }
+
+    /// Clears the "printed recently" marks that have gone quiet. True when something changed.
+    pub fn settle_activity(&mut self) -> bool {
+        let now = Instant::now();
+        let shown: Vec<u64> = self
+            .tab()
+            .map(|t| t.panes.iter().map(|p| p.id).collect())
+            .unwrap_or_default();
+        let mut changed = false;
+        for p in self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| w.tabs.iter_mut())
+            .flat_map(|t| t.panes.iter_mut())
+        {
+            if p.active && (shown.contains(&p.id) || now.duration_since(p.last_output) > ACTIVE_FOR)
+            {
+                p.active = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// An SSH pane whose program ended stays, marked disconnected. False for any other pane.
+    pub fn pane_died(&mut self, id: u64) -> bool {
+        match self.pane_mut(id).filter(|p| p.host.is_some()) {
+            Some(p) => {
+                p.dead = true;
+                p.status = Status::Unknown;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn reconnect(&mut self, spawn: Spawn) {
+        let Some((old, host)) = self.focused().map(|p| (p.id, p.host.clone())) else {
+            return;
+        };
+        match spawn(self, Launch { cwd: None, host }) {
+            Ok(new) => {
+                if let Some(t) = self.tab_mut() {
+                    t.tree.replace(old, new.id);
+                    t.focus = new.id;
+                    if let Some(slot) = t.panes.iter_mut().find(|p| p.id == old) {
+                        *slot = new;
+                    }
+                }
+                self.relayout();
+            }
+            Err(e) => self.message = Some(format!("cannot reconnect: {e}")),
+        }
+    }
+
+    fn open_host(&mut self, host: String, spawn: Spawn) {
+        let Some(w) = self.workspaces.get(self.ws) else {
+            return;
+        };
+        let at = w.active + 1;
+        match spawn(
+            self,
+            Launch {
+                cwd: None,
+                host: Some(host),
+            },
+        ) {
+            Ok(pane) => {
+                let w = &mut self.workspaces[self.ws];
+                w.tabs.insert(at, Tab::new(pane));
+                w.active = at;
+                self.relayout();
+            }
+            Err(e) => self.message = Some(format!("cannot start ssh: {e}")),
+        }
     }
 
     /// Forgets a pane whose program ended. True when nothing is left to run.
@@ -515,8 +641,20 @@ impl State {
                     let mut rest = b.as_slice();
                     while !rest.is_empty() {
                         if !self.awaiting_key && self.ui == Ui::Normal {
-                            self.send_keys(rest.to_vec());
-                            break;
+                            if !self.focused().is_some_and(|p| p.dead) {
+                                self.send_keys(rest.to_vec());
+                                break;
+                            }
+                            let (key, used) = keys::decode(rest);
+                            rest = &rest[used.clamp(1, rest.len())..];
+                            match key {
+                                Key::Char('r') | Key::Enter => self.reconnect(spawn),
+                                Key::Char('x') | Key::Char('q') => {
+                                    self.run(Action::ClosePane, spawn, &mut fx)
+                                }
+                                _ => {}
+                            }
+                            continue;
                         }
                         let (key, used) = keys::decode(rest);
                         rest = &rest[used.clamp(1, rest.len())..];
@@ -581,6 +719,37 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::Hosts {
+                all,
+                mut filter,
+                mut sel,
+            } => {
+                let shown: Vec<&String> =
+                    all.iter().filter(|h| h.contains(filter.as_str())).collect();
+                match key {
+                    Key::Esc | Key::Ctrl('c') => return,
+                    Key::Enter => {
+                        if let Some(host) = shown.get(sel).map(|h| h.to_string()) {
+                            self.open_host(host, spawn);
+                        }
+                        return;
+                    }
+                    Key::Up | Key::Ctrl('p') => sel = sel.saturating_sub(1),
+                    Key::Down | Key::Ctrl('n') => {
+                        sel = (sel + 1).min(shown.len().saturating_sub(1))
+                    }
+                    Key::Backspace => {
+                        filter.pop();
+                        sel = 0;
+                    }
+                    Key::Char(c) if filter.len() < MAX_NAME && !c.is_whitespace() => {
+                        filter.push(c);
+                        sel = 0;
+                    }
+                    _ => {}
+                }
+                self.ui = Ui::Hosts { all, filter, sel };
+            }
             Ui::Resize => {
                 let dir = match key {
                     Key::Char('h') | Key::Left => Some(Dir::Left),
@@ -676,7 +845,7 @@ impl State {
                     w.name = name;
                 }
             }
-            Prompt::NewWorkspace => match spawn(self, None) {
+            Prompt::NewWorkspace => match spawn(self, Launch::default()) {
                 Ok(pane) => {
                     let name = if name.is_empty() {
                         format!("ws {}", self.workspaces.len() + 1)
@@ -718,7 +887,7 @@ impl State {
             return;
         }
         let cwd = self.focused().and_then(PaneRt::cwd);
-        match spawn(self, cwd) {
+        match spawn(self, Launch { cwd, host: None }) {
             Ok(pane) => {
                 if let Some(t) = self.tab_mut() {
                     t.tree.split(t.focus, side_by_side, pane.id);
@@ -817,7 +986,7 @@ impl State {
             }
             Action::NewTab => {
                 let cwd = self.focused().and_then(PaneRt::cwd);
-                match spawn(self, cwd) {
+                match spawn(self, Launch { cwd, host: None }) {
                     Ok(pane) => {
                         let w = &mut self.workspaces[wi];
                         w.tabs.insert(active + 1, Tab::new(pane));
@@ -888,6 +1057,18 @@ impl State {
                 }
             }
             Action::JumpBlocked => self.jump_blocked(),
+            Action::HostPicker => {
+                let all = crate::ssh::hosts();
+                if all.is_empty() {
+                    self.message = Some("no hosts found in ~/.ssh/config".into());
+                } else {
+                    self.ui = Ui::Hosts {
+                        all,
+                        filter: String::new(),
+                        sel: 0,
+                    };
+                }
+            }
         }
         if self.workspaces.is_empty() {
             fx.push(Effect::Stop);
@@ -1028,6 +1209,10 @@ mod tests {
                 pid: 0,
                 alive: Arc::new(AtomicBool::new(true)),
                 status: Status::Unknown,
+                host: None,
+                dead: false,
+                active: false,
+                last_output: Instant::now(),
             },
             rx,
         )

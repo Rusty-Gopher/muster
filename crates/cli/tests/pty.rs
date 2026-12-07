@@ -969,3 +969,109 @@ fn fr_13_the_installed_hook_script_sets_the_status_from_a_child_without_a_termin
     a.settle();
     assert_eq!(list(&s), "main (current)\n  1 shell [blocked] *\n");
 }
+
+fn ssh_server(name: &str, extra: &str) -> Server {
+    let d = dir(name);
+    std::fs::create_dir_all(d.join(".ssh")).unwrap();
+    std::fs::write(d.join(".ssh/config"), "Host web1 db-prod\n  HostName 10.0.0.1\nHost *.corp\nHost -oProxyCommand=touch${IFS}pwned\n").unwrap();
+    let fake = d.join("fake-ssh");
+    std::fs::write(&fake, "#!/bin/sh\necho \"FAKE-SSH $# args: $*\"\necho \"$*\" >> \"$HOME/ssh-args\"\nexec /bin/sh\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = format!(
+        "ssh = \"{}\"\nclipboard = [\"/bin/sh\", \"-c\", \"cat > '{}'\"]\n{extra}[sidebar]\nvisible = false\n[hosts.db-prod]\nproduction = true\n",
+        fake.display(),
+        d.join("clip").display()
+    );
+    write_config(&d, &config);
+    let child = spawn(&d);
+    while UnixStream::connect(socket_path(&d)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Server { dir: d, child }
+}
+
+#[test]
+fn fr_17_fr_18_fr_19_host_picker_disconnect_reconnect_and_production_mark() {
+    let s = ssh_server("fr17", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("s");
+    a.wait_for("ssh to:");
+    assert!(a.text().contains("web1") && a.text().contains("db-prod  PROD"));
+    assert!(!a.text().contains("corp") && !a.text().contains("Proxy"));
+    a.keys("db\r");
+    a.wait_for("FAKE-SSH 2 args: -- db-prod");
+    a.wait_bar("2 PROD db-prod");
+    assert!(a.screen[0].ends_with(" PROD db-prod"), "{:?}", a.screen[0]);
+    assert_eq!(list(&s), "main (current)\n  1 shell\n  2 db-prod *\n");
+
+    a.keys("exit\r");
+    a.wait_for("disconnected from db-prod: r reconnects, x closes");
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 shell\n  2 db-prod [disconnected] *\n"
+    );
+    a.keys("lost 123 keys");
+    a.settle();
+    assert!(!a.text().contains("lost 123"));
+    a.keys("r");
+    a.wait_for("FAKE-SSH 2 args: -- db-prod");
+    a.settle();
+    assert!(!a.text().contains("disconnected"));
+    assert_eq!(a.value("echo back"), "back");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("ssh-args")).unwrap(),
+        "-- db-prod\n-- db-prod\n"
+    );
+
+    a.keys("exit\r");
+    a.wait_for("disconnected from db-prod");
+    a.keys("x");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
+    assert!(!s.dir.join("pwned").exists());
+}
+
+#[test]
+fn sr_08_clipboard_writes_from_an_ssh_pane_are_off_unless_the_host_allows_them() {
+    let osc = "printf '\\033]52;c;cmVtb3Rl\\007'; echo fin$((1+1))\r";
+    let s = ssh_server("sr08ssh", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("s");
+    a.wait_for("ssh to:");
+    a.keys("web\r");
+    a.wait_for("FAKE-SSH");
+    a.keys(osc);
+    a.wait_for("fin2");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!s.dir.join("clip").exists());
+
+    let s2 = ssh_server("sr08ok", "[hosts.web1]\nclipboard = true\n");
+    let mut b = attach(&s2, hello(100, 30));
+    b.prefix("s");
+    b.wait_for("ssh to:");
+    b.keys("web\r");
+    b.wait_for("FAKE-SSH");
+    b.keys(osc);
+    assert_eq!(wait_file(&s2.dir.join("clip")), "remote");
+}
+
+#[test]
+fn fr_15_a_hidden_pane_that_prints_shows_an_activity_mark_that_fades() {
+    let s = server_with("fr15", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.keys("(sleep 1; echo late-output) &\r");
+    a.prefix("1");
+    a.wait_bar("·2");
+    assert!(a.screen[2].starts_with(" ·2 "), "{:?}", a.screen[2]);
+    let start = Instant::now();
+    while a.bar().contains("·2") {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "mark never faded"
+        );
+        a.pump(Duration::from_millis(100));
+    }
+    assert_eq!(a.bells, 0);
+}

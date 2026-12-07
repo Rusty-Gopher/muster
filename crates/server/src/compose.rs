@@ -82,8 +82,15 @@ fn overlay(
     }
 }
 
-fn mark(status: Status) -> Option<(char, Color)> {
-    match status {
+fn mark(tab: &crate::state::Tab) -> Option<(char, Color)> {
+    if tab.dead() {
+        return Some(('×', Color::Indexed(9)));
+    }
+    match tab.status() {
+        Status::Unknown if tab.active() => return Some(('·', Color::Indexed(244))),
+        _ => {}
+    }
+    match tab.status() {
         Status::Unknown => None,
         Status::Working => Some(('●', Color::Indexed(11))),
         Status::Blocked => Some(('!', Color::Indexed(9))),
@@ -161,10 +168,41 @@ pub fn compose(s: &State) -> Screen {
                     0,
                 );
             }
+            let style = p.host.as_ref().map(|h| s.config.host(h));
+            if let (Some(host), true) = (&p.host, style.as_ref().is_some_and(|st| st.production)) {
+                let badge = format!(" PROD {host} ");
+                let at = (rx + r.w as usize)
+                    .saturating_sub(badge.chars().count())
+                    .max(rx);
+                put(
+                    &mut lines[ry.min(h - 1)],
+                    at,
+                    &badge,
+                    Color::Indexed(15),
+                    Color::Indexed(1),
+                    attr::BOLD,
+                );
+            }
+            if let (Some(host), true) = (&p.host, p.dead) {
+                let row = (ry + r.h as usize - 1).min(h - 1);
+                fill(&mut lines[row], rx, rx + r.w as usize, Color::Indexed(1));
+                let text: String = format!(" disconnected from {host}: r reconnects, x closes ")
+                    .chars()
+                    .take(r.w as usize)
+                    .collect();
+                put(
+                    &mut lines[row],
+                    rx,
+                    &text,
+                    Color::Indexed(15),
+                    Color::Indexed(1),
+                    attr::BOLD,
+                );
+            }
             if *id != tab.focus {
                 continue;
             }
-            if s.ui == Ui::Normal {
+            if s.ui == Ui::Normal && !p.dead {
                 screen.cursor = (
                     (rx + snap.cursor.0 as usize).min(w - 1) as u16,
                     (ry + snap.cursor.1 as usize).min(h - 1) as u16,
@@ -228,20 +266,34 @@ pub fn compose(s: &State) -> Screen {
                     let ws = &s.workspaces[*wi];
                     let tab = &ws.tabs[*ti];
                     let active = *wi == s.ws && *ti == ws.active;
-                    let label: String = format!("{} {}", ti + 1, tab.label())
+                    let style = tab.host().map(|h| s.config.host(h)).unwrap_or_default();
+                    let prod = if style.production { "PROD " } else { "" };
+                    let label: String = format!("{} {prod}{}", ti + 1, tab.label())
                         .chars()
                         .take(x0 - 4)
                         .collect();
-                    let (fg, bg) = if active {
-                        (t.bar_fg, t.accent)
+                    let plain = if style.production {
+                        Color::Indexed(9)
                     } else {
-                        (Color::Default, Color::Default)
+                        style.color.unwrap_or(Color::Default)
+                    };
+                    let (fg, bg) = if active {
+                        (
+                            t.bar_fg,
+                            if style.production {
+                                Color::Indexed(1)
+                            } else {
+                                t.accent
+                            },
+                        )
+                    } else {
+                        (plain, Color::Default)
                     };
                     if active {
                         fill(line, 1, x0 - 1, bg);
                     }
                     put(line, 2, &label, fg, bg, 0);
-                    if let Some((ch, colour)) = mark(tab.status()) {
+                    if let Some((ch, colour)) = mark(tab) {
                         line[1] = Cell {
                             ch,
                             fg: if active { t.bar_fg } else { colour },
@@ -282,15 +334,29 @@ pub fn compose(s: &State) -> Screen {
                 attr::BOLD,
             );
             for (ti, tab) in ws.tabs.iter().enumerate() {
-                let state = mark(tab.status()).map_or(String::new(), |(ch, _)| ch.to_string());
-                let label: String = format!(" {state}{} {} ", ti + 1, tab.label())
+                let state = mark(tab).map_or(String::new(), |(ch, _)| ch.to_string());
+                let style = tab.host().map(|h| s.config.host(h)).unwrap_or_default();
+                let prod = if style.production { "PROD " } else { "" };
+                let label: String = format!(" {state}{} {prod}{} ", ti + 1, tab.label())
                     .chars()
-                    .take(24)
+                    .take(28)
                     .collect();
-                let (fg, bg) = if ti == ws.active {
-                    (t.bar_fg, t.accent)
+                let quiet = if style.production {
+                    Color::Indexed(9)
                 } else {
-                    (t.dim, t.bar_bg)
+                    style.color.unwrap_or(t.dim)
+                };
+                let (fg, bg) = if ti == ws.active {
+                    (
+                        t.bar_fg,
+                        if style.production {
+                            Color::Indexed(1)
+                        } else {
+                            t.accent
+                        },
+                    )
+                } else {
+                    (quiet, t.bar_bg)
                 };
                 at = put(bar, at, &label, fg, bg, 0);
             }
@@ -343,6 +409,33 @@ pub fn compose(s: &State) -> Screen {
                 })
                 .collect();
             overlay(&mut lines, x0, cols, rows, "workspaces", &body, s);
+        }
+        Ui::Hosts { all, filter, sel } => {
+            let body: Vec<(String, bool)> = all
+                .iter()
+                .filter(|host| host.contains(filter.as_str()))
+                .take(rows.saturating_sub(4).max(1))
+                .enumerate()
+                .map(|(i, host)| {
+                    (
+                        if s.config.host(host).production {
+                            format!("{host}  PROD")
+                        } else {
+                            host.clone()
+                        },
+                        i == *sel,
+                    )
+                })
+                .collect();
+            overlay(
+                &mut lines,
+                x0,
+                cols,
+                rows,
+                &format!("ssh to: {filter}"),
+                &body,
+                s,
+            );
         }
         _ => {}
     }

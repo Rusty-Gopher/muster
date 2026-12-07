@@ -36,6 +36,7 @@ pub enum Action {
     NextPane,
     PrevPane,
     JumpBlocked,
+    HostPicker,
 }
 
 /// Action, config name, default key, help text.
@@ -138,6 +139,12 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
         "o",
         "go to the next session waiting for you",
     ),
+    (
+        Action::HostPicker,
+        "host_picker",
+        "s",
+        "open an SSH host in a new tab",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +168,19 @@ pub struct Config {
     pub theme: Theme,
     /// Program and arguments that take the text to copy on stdin.
     pub clipboard: Option<Vec<String>>,
+    /// The `ssh` program; the system one when unset.
+    pub ssh: Option<String>,
+    pub bell: bool,
+    pub hosts: Vec<(String, HostStyle)>,
+}
+
+/// How one SSH host is shown and what it may do (FR-19, SR-8).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct HostStyle {
+    pub color: Option<Color>,
+    pub production: bool,
+    /// May programs on this host set the local clipboard.
+    pub clipboard: bool,
 }
 
 impl Default for Config {
@@ -183,6 +203,9 @@ impl Default for Config {
                 dim: Color::Indexed(244),
             },
             clipboard: None,
+            ssh: None,
+            bell: true,
+            hosts: Vec::new(),
         }
     }
 }
@@ -211,6 +234,14 @@ fn color(v: &Value) -> Option<Color> {
 impl Config {
     pub fn prefix_byte(&self) -> u8 {
         self.prefix as u8 - 0x60
+    }
+
+    pub fn host(&self, name: &str) -> HostStyle {
+        self.hosts
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default()
     }
 
     pub fn action(&self, key: Key) -> Option<Action> {
@@ -266,6 +297,33 @@ impl Config {
                     _ => return Err(bad(k, "must be ctrl plus a letter, like \"ctrl+b\"")),
                 },
                 ("mouse", Value::Boolean(b)) => c.mouse = *b,
+                ("bell", Value::Boolean(b)) => c.bell = *b,
+                ("ssh", Value::String(p)) if p.starts_with('/') => c.ssh = Some(p.clone()),
+                ("hosts", Value::Table(t)) => {
+                    for (name, v) in t {
+                        let Value::Table(h) = v else {
+                            return Err(bad(&format!("hosts.{name}"), "must be a table"));
+                        };
+                        if !crate::ssh::valid_host(name) {
+                            return Err(bad(&format!("hosts.{name}"), "not a host name"));
+                        }
+                        let mut style = HostStyle::default();
+                        for (k, v) in h {
+                            match (k.as_str(), v) {
+                                ("production", Value::Boolean(b)) => style.production = *b,
+                                ("clipboard", Value::Boolean(b)) => style.clipboard = *b,
+                                ("color", v) if color(v).is_some() => style.color = color(v),
+                                _ => {
+                                    return Err(bad(
+                                        &format!("hosts.{name}.{k}"),
+                                        "unknown key or wrong value",
+                                    ));
+                                }
+                            }
+                        }
+                        c.hosts.push((name.clone(), style));
+                    }
+                }
                 ("osc52_write", Value::Boolean(b)) => c.osc52_write = *b,
                 ("scrollback", Value::Integer(n)) if (0..=100_000).contains(n) => {
                     c.scrollback = *n as usize
@@ -365,6 +423,7 @@ mod tests {
             ('z', Action::Zoom),
             ('r', Action::ResizeMode),
             ('o', Action::JumpBlocked),
+            ('s', Action::HostPicker),
         ];
         for (k, a) in expect {
             assert_eq!(c.action(Key::Char(k)), Some(a), "{k}");
@@ -392,6 +451,37 @@ mod tests {
         assert_eq!(c.action(Key::Char('c')), Some(Action::Detach));
         assert_eq!(c.action(Key::Char('q')), None);
         assert_eq!(c.clipboard, Some(vec!["/usr/bin/wl-copy".to_string()]));
+    }
+
+    #[test]
+    fn fr_19_host_styles_are_read() {
+        let c = Config::parse("ssh = \"/opt/ssh\"\nbell = false\n[hosts.web1]\ncolor = \"#00ff00\"\n[hosts.\"db.prod\"]\nproduction = true\nclipboard = true\n").unwrap();
+        assert_eq!((c.ssh.as_deref(), c.bell), (Some("/opt/ssh"), false));
+        assert_eq!(
+            c.host("web1"),
+            HostStyle {
+                color: Some(Color::Rgb(Rgb(0, 255, 0))),
+                production: false,
+                clipboard: false
+            }
+        );
+        assert_eq!(
+            c.host("db.prod"),
+            HostStyle {
+                color: None,
+                production: true,
+                clipboard: true
+            }
+        );
+        assert_eq!(c.host("other"), HostStyle::default());
+        for bad in [
+            "ssh = \"ssh\"\n",
+            "[hosts.\"-oProxyCommand\"]\nproduction = true\n",
+            "[hosts.web1]\nforward_agent = true\n",
+            "[hosts]\nweb1 = 3\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -114,7 +114,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["__pane", shell] => Err(format!("{shell}: {}", muster_server::pane_helper(shell))),
+        ["__pane", "shell", shell] => Err(format!(
+            "{shell}: {}",
+            muster_server::pane_helper(Some(shell), &[])
+        )),
+        ["__pane", "exec", program @ ..] => Err(format!(
+            "{}: {}",
+            program.first().unwrap_or(&""),
+            muster_server::pane_helper(None, program)
+        )),
         ["__server"] => match muster_server::run() {
             Ok(()) => Ok(String::new()),
             Err(why) => {
