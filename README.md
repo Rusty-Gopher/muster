@@ -3,8 +3,9 @@
 A terminal multiplexer for running Claude Code, for Linux. See
 `docs/REQUIREMENTS.md` for what it promises and what it does not.
 
-State: milestone M5. Everything planned for daily use is built; M6 (fuzz
-campaign, `muster doctor`, signed release) is not.
+State: all milestones built except the signed release. See
+`docs/STATUS.md` for what is tested, what needs a check by hand, and what is
+not done.
 
 ## Build and run
 
@@ -14,6 +15,8 @@ cargo build --release
 ```
 
 `muster ls` lists workspaces and tabs. `muster kill-server` stops everything.
+`muster doctor` checks the socket and file modes, your config, the clipboard
+and link helpers, SSH forwarding in `~/.ssh/config`, and two kernel settings.
 `exit` in the last shell also stops the server.
 
 `muster -s work` uses a separate session named `work`, with its own tabs.
@@ -112,7 +115,7 @@ group or others, or muster ignores it. Everything is optional:
 ```toml
 prefix = "ctrl+b"
 mouse = true
-scrollback = 10000
+scrollback = 4000                       # lines kept per pane; about 3 kB each at 120 columns
 osc52_write = true                      # may programs set the clipboard
 clipboard = ["/usr/bin/wl-copy"]        # default: wl-copy, xclip or xsel
 
@@ -161,4 +164,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
 cargo audit
+```
+
+Longer runs:
+
+```
+cargo test --release -p muster --test pty nfr_measurements -- --ignored --nocapture
+MUSTER_SOAK_SECONDS=600 cargo test --release -p muster-term --test soak -- --ignored --nocapture
 ```
