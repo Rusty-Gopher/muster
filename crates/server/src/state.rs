@@ -1,0 +1,599 @@
+//! Workspaces, tabs and what each key does. No sockets or threads here.
+
+use crate::config::{ACTIONS, Action, Config};
+use crate::input::{Mouse, Token};
+use crate::keys::{self, Key};
+use muster_proto::mode;
+use muster_term::{Notes, Palette, Pane, clean_label};
+use rustix::process::{Pid, Signal};
+use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
+use std::io;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+use std::sync::mpsc::SyncSender;
+
+const MAX_NAME: usize = 64;
+const MAX_TABS: usize = 64;
+const WHEEL_LINES: i32 = 3;
+
+pub struct PaneRt {
+    pub id: u64,
+    pub term: Pane,
+    pub master: OwnedFd,
+    pub input: SyncSender<Vec<u8>>,
+    pub title: String,
+    pub pid: u32,
+}
+
+impl PaneRt {
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if self.term.size() != (cols, rows) {
+            self.term.resize(cols, rows);
+            let _ = tcsetwinsize(
+                &self.master,
+                Winsize {
+                    ws_row: rows,
+                    ws_col: cols,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                },
+            );
+        }
+    }
+
+    fn hang_up(&self) {
+        if let Ok(group) = tcgetpgrp(&self.master) {
+            let _ = rustix::process::kill_process_group(group, Signal::HUP);
+        }
+        if let Some(pid) = Pid::from_raw(self.pid as i32) {
+            let _ = rustix::process::kill_process(pid, Signal::HUP);
+        }
+    }
+
+    /// Working directory of whatever runs in the foreground (TR-8).
+    fn cwd(&self) -> Option<PathBuf> {
+        let front = tcgetpgrp(&self.master)
+            .ok()
+            .map(|p| p.as_raw_nonzero().get() as u32);
+        [front, Some(self.pid)]
+            .into_iter()
+            .flatten()
+            .find_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+            .filter(|p| p.is_dir())
+    }
+}
+
+pub struct Tab {
+    pub name: Option<String>,
+    pub pane: PaneRt,
+}
+
+impl Tab {
+    pub fn label(&self) -> String {
+        match &self.name {
+            Some(n) => n.clone(),
+            None if self.pane.title.is_empty() => "shell".into(),
+            None => self.pane.title.clone(),
+        }
+    }
+}
+
+pub struct Workspace {
+    pub name: String,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prompt {
+    RenameTab,
+    RenameWorkspace,
+    NewWorkspace,
+}
+
+impl Prompt {
+    pub fn label(self) -> &'static str {
+        match self {
+            Prompt::RenameTab => "rename tab",
+            Prompt::RenameWorkspace => "rename workspace",
+            Prompt::NewWorkspace => "new workspace",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ui {
+    Normal,
+    Prompt(Prompt, String),
+    Help,
+    Picker(usize),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    Detach,
+    Stop,
+    Reload,
+    Copy(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideRow {
+    Workspace(usize),
+    Tab(usize, usize),
+}
+
+pub type Spawn<'a> = &'a mut dyn FnMut(&State, Option<PathBuf>) -> io::Result<PaneRt>;
+
+pub struct State {
+    pub workspaces: Vec<Workspace>,
+    pub ws: usize,
+    pub ui: Ui,
+    pub sidebar: bool,
+    pub message: Option<String>,
+    pub size: (u16, u16),
+    pub config: Config,
+    pub awaiting_key: bool,
+    pub kitty: bool,
+    pub palette: Palette,
+    pub env: Vec<(String, String)>,
+}
+
+impl State {
+    pub fn new(config: Config) -> Self {
+        State {
+            workspaces: Vec::new(),
+            ws: 0,
+            ui: Ui::Normal,
+            sidebar: config.sidebar,
+            message: None,
+            size: (80, 24),
+            config,
+            awaiting_key: false,
+            kitty: false,
+            palette: Palette::default(),
+            env: Vec::new(),
+        }
+    }
+
+    /// Left edge, width and height of the pane area.
+    pub fn area(&self) -> (u16, u16, u16) {
+        let (w, h) = self.size;
+        let x = if self.sidebar && w >= self.config.sidebar_width + 20 {
+            self.config.sidebar_width
+        } else {
+            0
+        };
+        (x, (w - x).max(1), h.saturating_sub(1).max(1))
+    }
+
+    pub fn relayout(&mut self) {
+        let (_, cols, rows) = self.area();
+        for tab in self.workspaces.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
+            tab.pane.resize(cols, rows);
+        }
+    }
+
+    pub fn apply_config(&mut self, config: Config) {
+        self.sidebar = config.sidebar;
+        self.config = config;
+        self.relayout();
+    }
+
+    pub fn focused(&self) -> Option<&PaneRt> {
+        let w = self.workspaces.get(self.ws)?;
+        w.tabs.get(w.active).map(|t| &t.pane)
+    }
+
+    pub fn focused_mut(&mut self) -> Option<&mut PaneRt> {
+        let w = self.workspaces.get_mut(self.ws)?;
+        w.tabs.get_mut(w.active).map(|t| &mut t.pane)
+    }
+
+    pub fn pane_mut(&mut self, id: u64) -> Option<&mut PaneRt> {
+        self.workspaces
+            .iter_mut()
+            .flat_map(|w| w.tabs.iter_mut())
+            .map(|t| &mut t.pane)
+            .find(|p| p.id == id)
+    }
+
+    pub fn sidebar_rows(&self) -> Vec<SideRow> {
+        let mut rows = Vec::new();
+        for (wi, w) in self.workspaces.iter().enumerate() {
+            rows.push(SideRow::Workspace(wi));
+            rows.extend((0..w.tabs.len()).map(|ti| SideRow::Tab(wi, ti)));
+        }
+        rows
+    }
+
+    pub fn listing(&self) -> String {
+        let mut out = String::new();
+        for (wi, w) in self.workspaces.iter().enumerate() {
+            out.push_str(&format!(
+                "{}{}\n",
+                w.name,
+                if wi == self.ws { " (current)" } else { "" }
+            ));
+            for (ti, t) in w.tabs.iter().enumerate() {
+                out.push_str(&format!(
+                    "  {} {}{}\n",
+                    ti + 1,
+                    t.label(),
+                    if ti == w.active { " *" } else { "" }
+                ));
+            }
+        }
+        out
+    }
+
+    /// Opens the first workspace when a client attaches to an empty server.
+    pub fn ensure_first(&mut self, spawn: Spawn) -> io::Result<()> {
+        if self.workspaces.is_empty() {
+            let pane = spawn(self, None)?;
+            self.workspaces.push(Workspace {
+                name: "main".into(),
+                tabs: vec![Tab { name: None, pane }],
+                active: 0,
+            });
+            self.ws = 0;
+        }
+        Ok(())
+    }
+
+    /// Records what a pane asked for. Returns text to copy if the pane may write the clipboard (SR-8).
+    pub fn note(&mut self, id: u64, notes: Notes) -> Option<String> {
+        let allow = self.config.osc52_write;
+        let pane = self.pane_mut(id)?;
+        if let Some(t) = notes.title {
+            pane.title = t;
+        }
+        notes.copy.filter(|_| allow)
+    }
+
+    /// Forgets a pane whose program ended. True when nothing is left to run.
+    pub fn remove_pane(&mut self, id: u64) -> bool {
+        let found = self.workspaces.iter().enumerate().find_map(|(wi, w)| {
+            w.tabs
+                .iter()
+                .position(|t| t.pane.id == id)
+                .map(|ti| (wi, ti))
+        });
+        if let Some((wi, ti)) = found {
+            self.drop_tab(wi, ti);
+        }
+        self.workspaces.is_empty()
+    }
+
+    fn drop_tab(&mut self, wi: usize, ti: usize) -> Tab {
+        let w = &mut self.workspaces[wi];
+        let tab = w.tabs.remove(ti);
+        if w.active > ti || w.active >= w.tabs.len() {
+            w.active = w.active.saturating_sub(1);
+        }
+        if w.tabs.is_empty() {
+            self.workspaces.remove(wi);
+            if self.ws > wi || self.ws >= self.workspaces.len() {
+                self.ws = self.ws.saturating_sub(1);
+            }
+            if matches!(self.ui, Ui::Picker(_)) {
+                self.ui = Ui::Normal;
+            }
+        }
+        tab
+    }
+
+    fn send_keys(&mut self, bytes: Vec<u8>) {
+        let Some(p) = self.focused_mut() else { return };
+        if p.term.offset() > 0 {
+            p.term.scroll_bottom();
+        }
+        if p.input.try_send(bytes).is_err() {
+            self.message = Some("input dropped: the program is not reading".into());
+        }
+    }
+
+    pub fn on_tokens(&mut self, tokens: Vec<Token>, spawn: Spawn) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        for t in tokens {
+            match t {
+                Token::Prefix if self.ui != Ui::Normal => {}
+                Token::Prefix if self.awaiting_key => {
+                    self.awaiting_key = false;
+                    self.send_keys(vec![self.config.prefix_byte()]);
+                }
+                Token::Prefix => self.awaiting_key = true,
+                Token::Raw(b) => {
+                    let mut rest = b.as_slice();
+                    while !rest.is_empty() {
+                        if !self.awaiting_key && self.ui == Ui::Normal {
+                            self.send_keys(rest.to_vec());
+                            break;
+                        }
+                        let (key, used) = keys::decode(rest);
+                        rest = &rest[used.clamp(1, rest.len())..];
+                        self.key(key, spawn, &mut fx);
+                    }
+                }
+                Token::Paste(data) => match &mut self.ui {
+                    Ui::Normal => {
+                        if let Some(bytes) = self.focused().map(|p| p.term.paste(&data)) {
+                            self.send_keys(bytes);
+                        }
+                    }
+                    Ui::Prompt(_, text) => {
+                        let room = MAX_NAME.saturating_sub(text.chars().count());
+                        text.extend(
+                            String::from_utf8_lossy(&data)
+                                .chars()
+                                .filter(|c| !c.is_control())
+                                .take(room),
+                        );
+                    }
+                    _ => {}
+                },
+                Token::PasteTooLarge => {
+                    self.message = Some("a paste larger than 16 MB was refused".into())
+                }
+                Token::Mouse(m) => self.mouse(m),
+            }
+        }
+        fx
+    }
+
+    fn key(&mut self, key: Key, spawn: Spawn, fx: &mut Vec<Effect>) {
+        self.message = None;
+        if self.awaiting_key {
+            self.awaiting_key = false;
+            match key {
+                Key::Ctrl(c) if c == self.config.prefix => {
+                    self.send_keys(vec![self.config.prefix_byte()])
+                }
+                Key::Char(d @ '1'..='9') => {
+                    let n = d as usize - '1' as usize;
+                    if let Some(w) = self
+                        .workspaces
+                        .get_mut(self.ws)
+                        .filter(|w| n < w.tabs.len())
+                    {
+                        w.active = n;
+                    }
+                }
+                _ => match self.config.action(key) {
+                    Some(a) => self.run(a, spawn, fx),
+                    None => {
+                        self.message = Some(format!(
+                            "{} is not bound; prefix ? lists the keys",
+                            keys::name(key)
+                        ))
+                    }
+                },
+            }
+            return;
+        }
+        match std::mem::replace(&mut self.ui, Ui::Normal) {
+            Ui::Normal | Ui::Help => {}
+            Ui::Prompt(kind, mut text) => match key {
+                Key::Enter => self.submit(kind, &text, spawn),
+                Key::Esc | Key::Ctrl('c') => {}
+                other => {
+                    match other {
+                        Key::Backspace => {
+                            text.pop();
+                        }
+                        Key::Char(c) if text.chars().count() < MAX_NAME => text.push(c),
+                        _ => {}
+                    }
+                    self.ui = Ui::Prompt(kind, text);
+                }
+            },
+            Ui::Picker(sel) => {
+                let last = self.workspaces.len().saturating_sub(1);
+                match key {
+                    Key::Enter => self.ws = sel.min(last),
+                    Key::Esc | Key::Char('q') | Key::Ctrl('c') => {}
+                    Key::Up | Key::Char('k') => self.ui = Ui::Picker(sel.saturating_sub(1)),
+                    Key::Down | Key::Char('j') => self.ui = Ui::Picker((sel + 1).min(last)),
+                    Key::Char(d @ '1'..='9') if (d as usize - '1' as usize) <= last => {
+                        self.ws = d as usize - '1' as usize
+                    }
+                    _ => self.ui = Ui::Picker(sel),
+                }
+            }
+        }
+    }
+
+    fn submit(&mut self, kind: Prompt, text: &str, spawn: Spawn) {
+        let name = clean_label(text).trim().to_string();
+        match kind {
+            Prompt::RenameTab => {
+                if let Some(t) = self
+                    .workspaces
+                    .get_mut(self.ws)
+                    .and_then(|w| w.tabs.get_mut(w.active))
+                {
+                    t.name = (!name.is_empty()).then_some(name);
+                }
+            }
+            Prompt::RenameWorkspace => {
+                if let Some(w) = self
+                    .workspaces
+                    .get_mut(self.ws)
+                    .filter(|_| !name.is_empty())
+                {
+                    w.name = name;
+                }
+            }
+            Prompt::NewWorkspace => match spawn(self, None) {
+                Ok(pane) => {
+                    let name = if name.is_empty() {
+                        format!("ws {}", self.workspaces.len() + 1)
+                    } else {
+                        name
+                    };
+                    self.workspaces.push(Workspace {
+                        name,
+                        tabs: vec![Tab { name: None, pane }],
+                        active: 0,
+                    });
+                    self.ws = self.workspaces.len() - 1;
+                }
+                Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
+            },
+        }
+    }
+
+    fn run(&mut self, action: Action, spawn: Spawn, fx: &mut Vec<Effect>) {
+        let wi = self.ws;
+        let Some((count, active)) = self.workspaces.get(wi).map(|w| (w.tabs.len(), w.active))
+        else {
+            return;
+        };
+        match action {
+            Action::Detach => fx.push(Effect::Detach),
+            Action::ReloadConfig => fx.push(Effect::Reload),
+            Action::Help => self.ui = Ui::Help,
+            Action::WorkspacePicker => self.ui = Ui::Picker(wi),
+            Action::NewWorkspace => self.ui = Ui::Prompt(Prompt::NewWorkspace, String::new()),
+            Action::RenameWorkspace => {
+                self.ui = Ui::Prompt(Prompt::RenameWorkspace, self.workspaces[wi].name.clone())
+            }
+            Action::RenameTab => {
+                self.ui = Ui::Prompt(
+                    Prompt::RenameTab,
+                    self.workspaces[wi].tabs[active]
+                        .name
+                        .clone()
+                        .unwrap_or_default(),
+                )
+            }
+            Action::NextTab => self.workspaces[wi].active = (active + 1) % count,
+            Action::PrevTab => self.workspaces[wi].active = (active + count - 1) % count,
+            Action::MoveTabLeft | Action::MoveTabRight => {
+                let to = if action == Action::MoveTabLeft {
+                    active.checked_sub(1)
+                } else {
+                    Some(active + 1).filter(|t| *t < count)
+                };
+                if let Some(to) = to {
+                    self.workspaces[wi].tabs.swap(active, to);
+                    self.workspaces[wi].active = to;
+                }
+            }
+            Action::ToggleSidebar => {
+                self.sidebar = !self.sidebar;
+                self.relayout();
+            }
+            Action::NewTab if count >= MAX_TABS => {
+                self.message = Some(format!("a workspace holds at most {MAX_TABS} tabs"))
+            }
+            Action::NewTab => {
+                let cwd = self.focused().and_then(PaneRt::cwd);
+                match spawn(self, cwd) {
+                    Ok(pane) => {
+                        let w = &mut self.workspaces[wi];
+                        w.tabs.insert(active + 1, Tab { name: None, pane });
+                        w.active = active + 1;
+                    }
+                    Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
+                }
+            }
+            Action::CloseTab => {
+                self.drop_tab(wi, active).pane.hang_up();
+            }
+            Action::CloseWorkspace => {
+                for _ in 0..count {
+                    self.drop_tab(wi, 0).pane.hang_up();
+                }
+            }
+            Action::CopyMode => self.message = Some("copy mode is not built yet".into()),
+        }
+        if self.workspaces.is_empty() {
+            fx.push(Effect::Stop);
+        }
+    }
+
+    fn mouse(&mut self, m: Mouse) {
+        if self.ui != Ui::Normal {
+            return;
+        }
+        let (x0, _, rows) = self.area();
+        if m.x < x0 {
+            if !m.release && m.button == 0 {
+                match self.sidebar_rows().get(m.y as usize) {
+                    Some(SideRow::Workspace(w)) => self.ws = *w,
+                    Some(SideRow::Tab(w, t)) => {
+                        self.ws = *w;
+                        self.workspaces[*w].active = *t;
+                    }
+                    None => {}
+                }
+            }
+            return;
+        }
+        if m.y >= rows {
+            return;
+        }
+        let Some(p) = self.focused_mut() else { return };
+        let modes = p.term.modes();
+        let wants = modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0;
+        if !wants {
+            if m.button & 64 != 0 {
+                let up = m.button & 1 == 0;
+                if modes & mode::ALT_SCREEN != 0 {
+                    let app = modes & mode::APP_CURSOR != 0;
+                    let arrow: &[u8] = match (up, app) {
+                        (true, true) => b"\x1bOA",
+                        (true, false) => b"\x1b[A",
+                        (false, true) => b"\x1bOB",
+                        (false, false) => b"\x1b[B",
+                    };
+                    self.send_keys(arrow.repeat(WHEEL_LINES as usize));
+                } else {
+                    p.term.scroll(if up { WHEEL_LINES } else { -WHEEL_LINES });
+                }
+            }
+            return;
+        }
+        if m.button & 32 != 0 && modes & (mode::MOUSE_DRAG | mode::MOUSE_MOTION) == 0 {
+            return;
+        }
+        let (x, y) = (m.x - x0, m.y);
+        let bytes = if modes & mode::MOUSE_SGR != 0 {
+            format!(
+                "\x1b[<{};{};{}{}",
+                m.button,
+                x + 1,
+                y + 1,
+                if m.release { 'm' } else { 'M' }
+            )
+            .into_bytes()
+        } else if x < 223 && y < 223 && m.button < 96 {
+            let b = if m.release { 3 } else { m.button as u8 };
+            vec![0x1b, b'[', b'M', 32 + b, 33 + x as u8, 33 + y as u8]
+        } else {
+            return;
+        };
+        let _ = p.input.try_send(bytes);
+    }
+
+    pub fn help_lines(&self) -> Vec<String> {
+        let prefix = format!("ctrl+{}", self.config.prefix);
+        let mut lines: Vec<String> = ACTIONS
+            .iter()
+            .filter_map(|(a, _, _, text)| {
+                self.config
+                    .keys
+                    .iter()
+                    .find(|(_, b)| b == a)
+                    .map(|(k, _)| format!("{prefix} {:<10} {text}", keys::name(*k)))
+            })
+            .collect();
+        lines.push(format!("{prefix} {:<10} switch to tab 1 to 9", "1-9"));
+        lines.push(format!(
+            "{prefix} {:<10} send {prefix} to the program",
+            prefix
+        ));
+        lines
+    }
+}

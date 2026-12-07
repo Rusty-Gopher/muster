@@ -1,0 +1,365 @@
+//! The user's config file: prefix, keys, theme, sidebar (FR-21, SR-21).
+
+use crate::keys::{self, Key};
+use muster_proto::{Color, Rgb};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use toml::{Table, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Detach,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    RenameTab,
+    MoveTabLeft,
+    MoveTabRight,
+    ToggleSidebar,
+    CopyMode,
+    Help,
+    WorkspacePicker,
+    NewWorkspace,
+    RenameWorkspace,
+    CloseWorkspace,
+    ReloadConfig,
+}
+
+/// Action, config name, default key, help text.
+pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
+    (Action::Help, "help", "?", "show this help"),
+    (Action::Detach, "detach", "q", "detach; panes keep running"),
+    (Action::NewTab, "new_tab", "c", "new tab"),
+    (Action::CloseTab, "close_tab", "X", "close tab"),
+    (Action::NextTab, "next_tab", "n", "next tab"),
+    (Action::PrevTab, "prev_tab", "p", "previous tab"),
+    (Action::RenameTab, "rename_tab", "T", "rename tab"),
+    (Action::MoveTabLeft, "move_tab_left", "<", "move tab left"),
+    (
+        Action::MoveTabRight,
+        "move_tab_right",
+        ">",
+        "move tab right",
+    ),
+    (
+        Action::ToggleSidebar,
+        "toggle_sidebar",
+        "b",
+        "show or hide the sidebar",
+    ),
+    (
+        Action::CopyMode,
+        "copy_mode",
+        "[",
+        "copy mode and scrollback",
+    ),
+    (
+        Action::WorkspacePicker,
+        "workspace_picker",
+        "w",
+        "choose a workspace",
+    ),
+    (Action::NewWorkspace, "new_workspace", "N", "new workspace"),
+    (
+        Action::RenameWorkspace,
+        "rename_workspace",
+        "W",
+        "rename workspace",
+    ),
+    (
+        Action::CloseWorkspace,
+        "close_workspace",
+        "D",
+        "close workspace",
+    ),
+    (
+        Action::ReloadConfig,
+        "reload_config",
+        "R",
+        "reload the config file",
+    ),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub accent: Color,
+    pub bar_fg: Color,
+    pub bar_bg: Color,
+    pub dim: Color,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    /// The letter of the prefix key: `b` for ctrl+b.
+    pub prefix: char,
+    pub mouse: bool,
+    pub scrollback: usize,
+    pub osc52_write: bool,
+    pub sidebar: bool,
+    pub sidebar_width: u16,
+    pub keys: Vec<(Key, Action)>,
+    pub theme: Theme,
+    /// Program and arguments that take the text to copy on stdin.
+    pub clipboard: Option<Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            prefix: 'b',
+            mouse: true,
+            scrollback: 10_000,
+            osc52_write: true,
+            sidebar: true,
+            sidebar_width: 24,
+            keys: ACTIONS
+                .iter()
+                .filter_map(|(a, _, k, _)| Some((keys::parse(k)?, *a)))
+                .collect(),
+            theme: Theme {
+                accent: Color::Indexed(4),
+                bar_fg: Color::Indexed(15),
+                bar_bg: Color::Indexed(236),
+                dim: Color::Indexed(244),
+            },
+            clipboard: None,
+        }
+    }
+}
+
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|l| l.trim_start().starts_with(needle))
+        .map_or(0, |i| i + 1)
+}
+
+fn color(v: &Value) -> Option<Color> {
+    match v {
+        Value::Integer(i) => u8::try_from(*i).ok().map(Color::Indexed),
+        Value::String(s) if s == "default" => Some(Color::Default),
+        Value::String(s) => {
+            let hex = s
+                .strip_prefix('#')
+                .filter(|h| h.len() == 6 && h.is_ascii())?;
+            let p = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+            Some(Color::Rgb(Rgb(p(0)?, p(2)?, p(4)?)))
+        }
+        _ => None,
+    }
+}
+
+impl Config {
+    pub fn prefix_byte(&self) -> u8 {
+        self.prefix as u8 - 0x60
+    }
+
+    pub fn action(&self, key: Key) -> Option<Action> {
+        self.keys.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+    }
+
+    pub fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+        Some(base.join("muster").join("config.toml"))
+    }
+
+    /// Loads the file; a missing file gives the defaults. The file must be the user's own (SR-21).
+    pub fn load(path: &Path, uid: u32) -> Result<Config, String> {
+        let md = match std::fs::metadata(path) {
+            Ok(md) => md,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        if md.uid() != uid || md.mode() & 0o022 != 0 || !md.is_file() {
+            return Err(format!(
+                "{}: must be your own file, not writable by group or others",
+                path.display()
+            ));
+        }
+        if md.len() > 1 << 20 {
+            return Err(format!("{}: too large", path.display()));
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let table: Table = text.parse().map_err(|e: toml::de::Error| {
+            let line = e.span().map_or(0, |s| {
+                text[..s.start.min(text.len())].matches('\n').count() + 1
+            });
+            format!("line {line}: {}", e.message())
+        })?;
+        let mut c = Config::default();
+        let bad = |key: &str, why: &str| {
+            format!(
+                "line {}: {key}: {why}",
+                line_of(text, key.rsplit('.').next().unwrap_or(key))
+            )
+        };
+        for (k, v) in &table {
+            match (k.as_str(), v) {
+                ("prefix", Value::String(s)) => match keys::parse(s) {
+                    Some(Key::Ctrl(ch)) => c.prefix = ch,
+                    _ => return Err(bad(k, "must be ctrl plus a letter, like \"ctrl+b\"")),
+                },
+                ("mouse", Value::Boolean(b)) => c.mouse = *b,
+                ("osc52_write", Value::Boolean(b)) => c.osc52_write = *b,
+                ("scrollback", Value::Integer(n)) if (0..=100_000).contains(n) => {
+                    c.scrollback = *n as usize
+                }
+                ("clipboard", Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_str) => {
+                    c.clipboard = Some(
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect(),
+                    )
+                }
+                ("sidebar", Value::Table(t)) => {
+                    for (k, v) in t {
+                        match (k.as_str(), v) {
+                            ("visible", Value::Boolean(b)) => c.sidebar = *b,
+                            ("width", Value::Integer(n)) if (10..=60).contains(n) => {
+                                c.sidebar_width = *n as u16
+                            }
+                            _ => {
+                                return Err(bad(
+                                    &format!("sidebar.{k}"),
+                                    "unknown key or wrong value",
+                                ));
+                            }
+                        }
+                    }
+                }
+                ("theme", Value::Table(t)) => {
+                    for (k, v) in t {
+                        let col = color(v).ok_or_else(|| {
+                            bad(
+                                &format!("theme.{k}"),
+                                "must be \"#rrggbb\", \"default\" or 0 to 255",
+                            )
+                        })?;
+                        match k.as_str() {
+                            "accent" => c.theme.accent = col,
+                            "bar_fg" => c.theme.bar_fg = col,
+                            "bar_bg" => c.theme.bar_bg = col,
+                            "dim" => c.theme.dim = col,
+                            _ => return Err(bad(&format!("theme.{k}"), "unknown key")),
+                        }
+                    }
+                }
+                ("keys", Value::Table(t)) => {
+                    for (k, v) in t {
+                        let action = ACTIONS
+                            .iter()
+                            .find(|(_, n, _, _)| n == k)
+                            .map(|a| a.0)
+                            .ok_or_else(|| bad(&format!("keys.{k}"), "unknown action"))?;
+                        let key = v
+                            .as_str()
+                            .and_then(keys::parse)
+                            .ok_or_else(|| bad(&format!("keys.{k}"), "not a key name"))?;
+                        c.keys.retain(|(old, a)| *a != action && *old != key);
+                        c.keys.push((key, action));
+                    }
+                }
+                _ => return Err(bad(k, "unknown key or wrong value")),
+            }
+        }
+        Ok(c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn fr_30_default_keymap_matches_the_table() {
+        let c = Config::default();
+        let expect = [
+            ('?', Action::Help),
+            ('q', Action::Detach),
+            ('c', Action::NewTab),
+            ('X', Action::CloseTab),
+            ('n', Action::NextTab),
+            ('p', Action::PrevTab),
+            ('T', Action::RenameTab),
+            ('b', Action::ToggleSidebar),
+            ('[', Action::CopyMode),
+            ('w', Action::WorkspacePicker),
+            ('N', Action::NewWorkspace),
+            ('W', Action::RenameWorkspace),
+            ('D', Action::CloseWorkspace),
+            ('R', Action::ReloadConfig),
+        ];
+        for (k, a) in expect {
+            assert_eq!(c.action(Key::Char(k)), Some(a), "{k}");
+        }
+        assert_eq!((c.prefix, c.prefix_byte()), ('b', 2));
+        assert_eq!(c.keys.len(), ACTIONS.len());
+    }
+
+    #[test]
+    fn fr_21_config_is_read() {
+        let c = Config::parse("prefix = \"ctrl+a\"\nmouse = false\nscrollback = 500\nclipboard = [\"/usr/bin/wl-copy\"]\n[sidebar]\nvisible = false\nwidth = 30\n[theme]\naccent = \"#ff8000\"\ndim = 8\nbar_bg = \"default\"\n[keys]\nnew_tab = \"t\"\ndetach = \"c\"\n").unwrap();
+        assert_eq!(
+            (c.prefix, c.mouse, c.scrollback, c.sidebar, c.sidebar_width),
+            ('a', false, 500, false, 30)
+        );
+        assert_eq!(
+            (c.theme.accent, c.theme.dim, c.theme.bar_bg),
+            (
+                Color::Rgb(Rgb(255, 128, 0)),
+                Color::Indexed(8),
+                Color::Default
+            )
+        );
+        assert_eq!(c.action(Key::Char('t')), Some(Action::NewTab));
+        assert_eq!(c.action(Key::Char('c')), Some(Action::Detach));
+        assert_eq!(c.action(Key::Char('q')), None);
+        assert_eq!(c.clipboard, Some(vec!["/usr/bin/wl-copy".to_string()]));
+    }
+
+    #[test]
+    fn fr_21_invalid_config_names_the_line() {
+        let cases = [
+            ("mouse = true\nprefix = \"x\"\n", "line 2"),
+            ("a = 1\nb = = 2\n", "line 2"),
+            ("\n\nnonsense = 1\n", "line 3"),
+            ("[theme]\naccent = \"red\"\n", "line 2"),
+            ("[keys]\nfly = \"f\"\n", "line 2"),
+            ("[keys]\nnew_tab = \"ctrl+\"\n", "line 2"),
+            ("scrollback = -1\n", "line 1"),
+            ("[sidebar]\nwidth = 500\n", "line 2"),
+            ("clipboard = []\n", "line 1"),
+            ("command = \"rm -rf ~\"\n", "line 1"),
+        ];
+        for (text, line) in cases {
+            let e = Config::parse(text).unwrap_err();
+            assert!(e.starts_with(line), "{text:?} -> {e}");
+        }
+    }
+
+    #[test]
+    fn sr_21_config_writable_by_others_is_refused() {
+        let dir = std::env::temp_dir().join(format!("muster-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let uid = rustix::process::getuid().as_raw();
+        assert_eq!(Config::load(&path, uid), Ok(Config::default()));
+        std::fs::write(&path, "mouse = false\n").unwrap();
+        for mode in [0o664, 0o646, 0o666, 0o620] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(Config::load(&path, uid).is_err(), "{mode:o}");
+        }
+        assert!(Config::load(&path, uid + 1).is_err());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!Config::load(&path, uid).unwrap().mouse);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

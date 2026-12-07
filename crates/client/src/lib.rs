@@ -2,10 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-pub mod input;
 pub mod render;
 
-use input::{Action, Input};
 use muster_proto::{ClientMsg, Hello, MAX_COLS, MAX_ROWS, Rgb, ServerMsg, VERSION, read_body};
 use render::Renderer;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -156,32 +154,17 @@ fn send(w: &Mutex<UnixStream>, m: &ClientMsg) -> bool {
 }
 
 fn read_keys(w: &Mutex<UnixStream>) {
-    let mut input = Input::default();
     let mut buf = vec![0u8; 65536];
     loop {
-        let actions = if input.has_pending() && !wait_readable(Duration::from_millis(25)) {
-            input.flush()
-        } else {
-            match rustix::io::read(stdin(), &mut buf) {
-                Ok(0) => return,
-                Ok(n) => input.feed(&buf[..n]),
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(_) => return,
-            }
-        };
-        for a in actions {
-            let ok = match a {
-                Action::Send(b) => send(w, &ClientMsg::Input(b)),
-                Action::Paste(b) => send(w, &ClientMsg::Paste(b)),
-                Action::Detach => send(w, &ClientMsg::Detach),
-                Action::PasteTooLarge => {
-                    let mut out = std::io::stdout().lock();
-                    out.write_all(b"\x07").and_then(|_| out.flush()).is_ok()
+        match rustix::io::read(stdin(), &mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                if !send(w, &ClientMsg::Input(buf[..n].to_vec())) {
+                    return;
                 }
-            };
-            if !ok {
-                return;
             }
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return,
         }
     }
 }
@@ -288,7 +271,7 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
             }
             ServerMsg::Detached(why) => return Ok(format!("[{why}]")),
             ServerMsg::Exited => return Ok("[exited]".into()),
-            ServerMsg::Hello { .. } => {}
+            ServerMsg::Hello { .. } | ServerMsg::Info(_) => {}
         }
     }
 }

@@ -1,34 +1,48 @@
-//! Splits terminal input into keys for the pane, pastes and muster commands.
+//! Splits the client's raw input into keys, pastes, mouse reports and the prefix.
 
 use muster_proto::MAX_PASTE;
 
-const PREFIX: u8 = 0x02;
-const PREFIX_KITTY: &[u8] = b"\x1b[98;5u";
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
+const MOUSE_START: &[u8] = b"\x1b[<";
+const MOUSE_MAX: usize = 20;
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Action {
-    Send(Vec<u8>),
-    Paste(Vec<u8>),
-    Detach,
-    PasteTooLarge,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mouse {
+    pub button: u16,
+    pub x: u16,
+    pub y: u16,
+    pub release: bool,
 }
 
-#[derive(Default, PartialEq, Eq)]
-enum State {
-    #[default]
-    Normal,
+#[derive(Debug, PartialEq, Eq)]
+pub enum Token {
+    Raw(Vec<u8>),
+    Paste(Vec<u8>),
+    PasteTooLarge,
     Prefix,
+    Mouse(Mouse),
+}
+
+#[derive(PartialEq, Eq)]
+enum State {
+    Normal,
     Paste,
 }
 
-#[derive(Default)]
 pub struct Input {
+    prefix: u8,
+    prefix_kitty: Vec<u8>,
     state: State,
     pending: Vec<u8>,
     paste: Vec<u8>,
     overflow: bool,
+}
+
+enum Hit {
+    Prefix(usize),
+    Paste,
+    Mouse,
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -43,103 +57,140 @@ fn partial(buf: &[u8], pat: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
+/// Parses the part of an SGR mouse report after `ESC [ <`. `None` inside means more bytes are needed.
+fn mouse(body: &[u8]) -> Result<Option<(Mouse, usize)>, ()> {
+    let Some(end) = body
+        .iter()
+        .take(MOUSE_MAX)
+        .position(|b| *b == b'M' || *b == b'm')
+    else {
+        let plausible =
+            body.len() < MOUSE_MAX && body.iter().all(|b| b.is_ascii_digit() || *b == b';');
+        return if plausible { Ok(None) } else { Err(()) };
+    };
+    let text = std::str::from_utf8(&body[..end]).map_err(|_| ())?;
+    let mut n = text.split(';').map(|p| p.parse::<u16>());
+    match (n.next(), n.next(), n.next(), n.next()) {
+        (Some(Ok(button)), Some(Ok(x)), Some(Ok(y)), None) if x > 0 && y > 0 => Ok(Some((
+            Mouse {
+                button,
+                x: x - 1,
+                y: y - 1,
+                release: body[end] == b'm',
+            },
+            end + 1,
+        ))),
+        _ => Err(()),
+    }
+}
+
 impl Input {
+    pub fn new(prefix: u8) -> Self {
+        let mut i = Input {
+            prefix: 0,
+            prefix_kitty: Vec::new(),
+            state: State::Normal,
+            pending: Vec::new(),
+            paste: Vec::new(),
+            overflow: false,
+        };
+        i.set_prefix(prefix);
+        i
+    }
+
+    /// `prefix` is a control byte such as 0x02 for ctrl+b.
+    pub fn set_prefix(&mut self, prefix: u8) {
+        self.prefix = prefix;
+        self.prefix_kitty = format!("\x1b[{};5u", prefix as u32 + 0x60).into_bytes();
+    }
+
     /// True when bytes are held back waiting to see whether a marker completes.
     pub fn has_pending(&self) -> bool {
         self.state == State::Normal && !self.pending.is_empty()
     }
 
     /// Releases held bytes after a pause: they were a key, not a marker.
-    pub fn flush(&mut self) -> Vec<Action> {
+    pub fn flush(&mut self) -> Vec<Token> {
         if self.has_pending() {
-            vec![Action::Send(std::mem::take(&mut self.pending))]
+            vec![Token::Raw(std::mem::take(&mut self.pending))]
         } else {
             Vec::new()
         }
     }
 
-    pub fn feed(&mut self, data: &[u8]) -> Vec<Action> {
+    pub fn feed(&mut self, data: &[u8]) -> Vec<Token> {
         self.pending.extend_from_slice(data);
         let mut out = Vec::new();
         loop {
-            match self.state {
-                State::Normal => {
-                    let hits = [
-                        find(&self.pending, &[PREFIX]).map(|i| (i, 1, State::Prefix)),
-                        find(&self.pending, PREFIX_KITTY)
-                            .map(|i| (i, PREFIX_KITTY.len(), State::Prefix)),
-                        find(&self.pending, PASTE_START)
-                            .map(|i| (i, PASTE_START.len(), State::Paste)),
-                    ];
-                    match hits.into_iter().flatten().min_by_key(|h| h.0) {
-                        Some((i, len, next)) => {
-                            if i > 0 {
-                                out.push(Action::Send(self.pending[..i].to_vec()));
-                            }
-                            self.pending.drain(..i + len);
-                            self.state = next;
-                        }
-                        None => {
-                            let keep = partial(&self.pending, PASTE_START)
-                                .max(partial(&self.pending, PREFIX_KITTY));
-                            let cut = self.pending.len() - keep;
-                            if cut > 0 {
-                                out.push(Action::Send(self.pending.drain(..cut).collect()));
-                            }
-                            return out;
-                        }
-                    }
+            if self.state == State::Paste {
+                let (take, done) = match find(&self.pending, PASTE_END) {
+                    Some(i) => (i, true),
+                    None => (
+                        self.pending.len() - partial(&self.pending, PASTE_END),
+                        false,
+                    ),
+                };
+                if self.paste.len() + take > MAX_PASTE {
+                    self.overflow = true;
+                    self.paste = Vec::new();
+                } else if !self.overflow {
+                    self.paste.extend_from_slice(&self.pending[..take]);
                 }
-                State::Prefix => {
-                    if self.pending.is_empty() {
-                        return out;
-                    }
-                    if self.pending.starts_with(PREFIX_KITTY) {
-                        out.push(Action::Send(PREFIX_KITTY.to_vec()));
-                        self.pending.drain(..PREFIX_KITTY.len());
-                    } else {
-                        match self.pending[0] {
-                            PREFIX => out.push(Action::Send(vec![PREFIX])),
-                            b'q' => out.push(Action::Detach),
-                            _ => {}
-                        }
-                        // An unbound key is dropped; an escape sequence is dropped whole.
-                        let n = if self.pending[0] == 0x1b {
-                            self.pending.len()
-                        } else {
-                            1
-                        };
-                        self.pending.drain(..n);
-                    }
-                    self.state = State::Normal;
+                self.pending.drain(..take);
+                if !done {
+                    return out;
                 }
-                State::Paste => {
-                    let (take, done) = match find(&self.pending, PASTE_END) {
-                        Some(i) => (i, true),
-                        None => (
-                            self.pending.len() - partial(&self.pending, PASTE_END),
-                            false,
-                        ),
-                    };
-                    if self.paste.len() + take > MAX_PASTE {
-                        self.overflow = true;
-                        self.paste.clear();
-                    } else if !self.overflow {
-                        self.paste.extend_from_slice(&self.pending[..take]);
-                    }
-                    self.pending.drain(..take);
-                    if !done {
-                        return out;
-                    }
-                    self.pending.drain(..PASTE_END.len());
-                    let data = std::mem::take(&mut self.paste);
-                    out.push(if std::mem::take(&mut self.overflow) {
-                        Action::PasteTooLarge
-                    } else {
-                        Action::Paste(data)
-                    });
-                    self.state = State::Normal;
+                self.pending.drain(..PASTE_END.len());
+                let data = std::mem::take(&mut self.paste);
+                out.push(if std::mem::take(&mut self.overflow) {
+                    Token::PasteTooLarge
+                } else {
+                    Token::Paste(data)
+                });
+                self.state = State::Normal;
+                continue;
+            }
+            let hits = [
+                find(&self.pending, &[self.prefix]).map(|i| (i, Hit::Prefix(1))),
+                find(&self.pending, &self.prefix_kitty)
+                    .map(|i| (i, Hit::Prefix(self.prefix_kitty.len()))),
+                find(&self.pending, PASTE_START).map(|i| (i, Hit::Paste)),
+                find(&self.pending, MOUSE_START).map(|i| (i, Hit::Mouse)),
+            ];
+            let Some((i, hit)) = hits.into_iter().flatten().min_by_key(|h| h.0) else {
+                let keep = [PASTE_START, MOUSE_START, &self.prefix_kitty]
+                    .iter()
+                    .map(|p| partial(&self.pending, p))
+                    .max()
+                    .unwrap_or(0);
+                let cut = self.pending.len() - keep;
+                if cut > 0 {
+                    out.push(Token::Raw(self.pending.drain(..cut).collect()));
                 }
+                return out;
+            };
+            if i > 0 {
+                out.push(Token::Raw(self.pending.drain(..i).collect()));
+            }
+            match hit {
+                Hit::Prefix(len) => {
+                    self.pending.drain(..len);
+                    out.push(Token::Prefix);
+                }
+                Hit::Paste => {
+                    self.pending.drain(..PASTE_START.len());
+                    self.state = State::Paste;
+                }
+                Hit::Mouse => match mouse(&self.pending[MOUSE_START.len()..]) {
+                    Ok(Some((m, used))) => {
+                        self.pending.drain(..MOUSE_START.len() + used);
+                        out.push(Token::Mouse(m));
+                    }
+                    Ok(None) => return out,
+                    Err(()) => out.push(Token::Raw(
+                        self.pending.drain(..MOUSE_START.len()).collect(),
+                    )),
+                },
             }
         }
     }
@@ -149,17 +200,17 @@ impl Input {
 mod tests {
     use super::*;
 
-    fn run(chunks: &[&[u8]]) -> Vec<Action> {
-        let mut i = Input::default();
-        let mut out: Vec<Action> = chunks.iter().flat_map(|c| i.feed(c)).collect();
+    fn run(chunks: &[&[u8]]) -> Vec<Token> {
+        let mut i = Input::new(2);
+        let mut out: Vec<Token> = chunks.iter().flat_map(|c| i.feed(c)).collect();
         out.extend(i.flush());
         out
     }
 
-    fn sent(a: &[Action]) -> Vec<u8> {
+    fn raw(a: &[Token]) -> Vec<u8> {
         a.iter()
             .flat_map(|a| {
-                if let Action::Send(b) = a {
+                if let Token::Raw(b) = a {
                     b.clone()
                 } else {
                     Vec::new()
@@ -170,57 +221,57 @@ mod tests {
 
     #[test]
     fn tr_07_unbound_keys_pass_unchanged() {
-        let keys: &[u8] = b"ls -la\r\x1b[A\x1bOP\x1b[13;2u\x03\x1a\x1b\x7f\xc3\xa9\x1b[<0;10;5M";
-        assert_eq!(sent(&run(&[keys])), keys);
+        let keys: &[u8] = b"ls -la\r\x1b[A\x1bOP\x1b[13;2u\x03\x1a\x1b\x7f\xc3\xa9\x1b[1;5C\x1b[<";
+        assert_eq!(raw(&run(&[keys])), keys);
         let split: Vec<&[u8]> = keys.chunks(1).collect();
-        assert_eq!(sent(&run(&split)), keys);
+        assert_eq!(raw(&run(&split)), keys);
+        assert!(run(&[keys]).iter().all(|t| matches!(t, Token::Raw(_))));
     }
 
     #[test]
-    fn tr_07_prefix_twice_sends_it_once() {
+    fn tr_07_prefix_is_found_in_both_forms() {
         assert_eq!(
-            run(&[b"a\x02\x02b"]),
+            run(&[b"a\x02b"]),
             vec![
-                Action::Send(b"a".to_vec()),
-                Action::Send(vec![2]),
-                Action::Send(b"b".to_vec())
+                Token::Raw(b"a".to_vec()),
+                Token::Prefix,
+                Token::Raw(b"b".to_vec())
             ]
         );
-        assert_eq!(run(&[b"\x02", b"\x02"]), vec![Action::Send(vec![2])]);
-        assert_eq!(sent(&run(&[b"\x1b[98;5u\x1b[98;5u"])), PREFIX_KITTY);
-    }
-
-    #[test]
-    fn fr_30_prefix_q_detaches_and_unbound_key_is_dropped() {
-        assert_eq!(run(&[b"\x02q"]), vec![Action::Detach]);
-        assert_eq!(run(&[b"\x1b[98;5", b"uq"]), vec![Action::Detach]);
-        assert_eq!(run(&[b"\x02\x1b[Ax"]), vec![]);
-        assert_eq!(run(&[b"\x02yx"]), vec![Action::Send(b"x".to_vec())]);
+        assert_eq!(
+            run(&[b"\x1b[98;", b"5uq"]),
+            vec![Token::Prefix, Token::Raw(b"q".to_vec())]
+        );
+        let mut i = Input::new(1);
+        assert_eq!(
+            i.feed(b"\x02\x01\x1b[97;5u"),
+            vec![Token::Raw(vec![2]), Token::Prefix, Token::Prefix]
+        );
     }
 
     #[test]
     fn tr_07_lone_escape_is_released_by_flush() {
-        let mut i = Input::default();
+        let mut i = Input::new(2);
         assert_eq!(i.feed(b"\x1b"), vec![]);
         assert!(i.has_pending());
-        assert_eq!(i.flush(), vec![Action::Send(vec![0x1b])]);
+        assert_eq!(i.flush(), vec![Token::Raw(vec![0x1b])]);
     }
 
     #[test]
     fn tr_10_paste_is_collected_across_reads() {
         assert_eq!(
-            run(&[b"x\x1b[20", b"0~hello \x02q\x1b[2", b"01~y"]),
+            run(&[b"x\x1b[20", b"0~hello \x02q\x1b[<0;1;1M\x1b[2", b"01~y"]),
             vec![
-                Action::Send(b"x".to_vec()),
-                Action::Paste(b"hello \x02q".to_vec()),
-                Action::Send(b"y".to_vec())
+                Token::Raw(b"x".to_vec()),
+                Token::Paste(b"hello \x02q\x1b[<0;1;1M".to_vec()),
+                Token::Raw(b"y".to_vec())
             ]
         );
     }
 
     #[test]
     fn tr_10_oversized_paste_is_refused() {
-        let mut i = Input::default();
+        let mut i = Input::new(2);
         i.feed(PASTE_START);
         let chunk = vec![b'a'; 1 << 20];
         for _ in 0..17 {
@@ -228,8 +279,46 @@ mod tests {
         }
         assert_eq!(
             i.feed(b"\x1b[201~ok"),
-            vec![Action::PasteTooLarge, Action::Send(b"ok".to_vec())]
+            vec![Token::PasteTooLarge, Token::Raw(b"ok".to_vec())]
         );
-        assert_eq!(i.feed(b"k"), vec![Action::Send(b"k".to_vec())]);
+    }
+
+    #[test]
+    fn fr_08_mouse_reports_are_parsed() {
+        let m = |button, x, y, release| {
+            Token::Mouse(Mouse {
+                button,
+                x,
+                y,
+                release,
+            })
+        };
+        assert_eq!(
+            run(&[b"\x1b[<0;10;5M\x1b[<0;10;5m\x1b[<64;1;1M"]),
+            vec![m(0, 9, 4, false), m(0, 9, 4, true), m(64, 0, 0, false)]
+        );
+        assert_eq!(
+            run(&[b"\x1b[<65;1", b"00;2", b"0M"]),
+            vec![m(65, 99, 19, false)]
+        );
+    }
+
+    #[test]
+    fn fr_08_malformed_mouse_reports_are_not_mouse() {
+        for bad in [
+            &b"\x1b[<0;0;5M"[..],
+            b"\x1b[<0;5M",
+            b"\x1b[<0;1;2;3M",
+            b"\x1b[<a;1;1M",
+            b"\x1b[<99999999999999999999999M",
+            b"\x1b[<0;1;99999M",
+        ] {
+            let t = run(&[bad]);
+            assert!(
+                t.iter().all(|t| matches!(t, Token::Raw(_))),
+                "{bad:?} {t:?}"
+            );
+            assert_eq!(raw(&t), bad);
+        }
     }
 }

@@ -1,30 +1,39 @@
-//! The muster server: owns the pane, enforces who may connect.
+//! The muster server: owns every pane, enforces who may connect.
 
 #![forbid(unsafe_code)]
 
+pub mod compose;
+pub mod config;
+pub mod input;
+pub mod keys;
+pub mod state;
+
+use compose::compose;
+use config::Config;
+use input::Input;
 use muster_proto::{Cell, ClientMsg, Frame, Hello, ServerMsg, VERSION, read_body, socket_path};
-use muster_term::{Palette, Pane, Snapshot};
+use muster_term::{Palette, Pane};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::DumpableBehavior;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
+use state::{Effect, PaneRt, State};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-const SCROLLBACK: usize = 10_000;
 const MAX_CONNECTIONS: usize = 8;
 const FRAME_GAP: Duration = Duration::from_millis(8);
+const KEY_PAUSE: Duration = Duration::from_millis(25);
 const CLIENT_ENV: &[&str] = &["SSH_AUTH_SOCK", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
 const SCRUB_ENV: &[&str] = &[
     "TERM_PROGRAM",
@@ -50,12 +59,6 @@ const SCRUB_PREFIX: &[&str] = &[
     "ITERM_",
 ];
 
-struct PaneRt {
-    term: Pane,
-    master: OwnedFd,
-    input: SyncSender<Vec<u8>>,
-}
-
 struct Conn(Mutex<UnixStream>);
 
 impl Conn {
@@ -74,9 +77,8 @@ impl Conn {
     }
 }
 
-#[derive(Default)]
 struct Inner {
-    pane: Option<PaneRt>,
+    state: State,
     client: Option<Arc<Conn>>,
     generation: u64,
     dirty: bool,
@@ -88,6 +90,8 @@ struct Shared {
     wake: Condvar,
     render_waiting: AtomicBool,
     connections: AtomicUsize,
+    next_pane: AtomicU64,
+    uid: u32,
     sock: PathBuf,
     _lock: File,
 }
@@ -106,6 +110,11 @@ impl Shared {
         let _ = fs::remove_file(&self.sock);
         std::process::exit(0)
     }
+}
+
+/// Runs `f`; a panic inside it is caught and reported as `None` (TR-13).
+pub fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
 /// Runs in the pane process: takes the terminal, then becomes the login shell.
@@ -160,6 +169,13 @@ pub fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
     peer_uid == own_uid && own_uid != 0
 }
 
+fn load_config(uid: u32) -> Result<Config, String> {
+    match Config::path() {
+        Some(p) => Config::load(&p, uid),
+        None => Ok(Config::default()),
+    }
+}
+
 pub fn run() -> Result<(), String> {
     let uid = rustix::process::getuid();
     if uid.is_root() {
@@ -183,11 +199,28 @@ pub fn run() -> Result<(), String> {
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    let (config, problem) = match load_config(uid.as_raw()) {
+        Ok(c) => (c, None),
+        Err(e) => {
+            eprintln!("muster: config ignored: {e}");
+            (Config::default(), Some(format!("config ignored: {e}")))
+        }
+    };
+    let mut state = State::new(config);
+    state.message = problem;
     let sh = Arc::new(Shared {
-        inner: Mutex::default(),
+        inner: Mutex::new(Inner {
+            state,
+            client: None,
+            generation: 0,
+            dirty: false,
+            full: false,
+        }),
         wake: Condvar::new(),
         render_waiting: AtomicBool::new(false),
         connections: AtomicUsize::new(0),
+        next_pane: AtomicU64::new(1),
+        uid: uid.as_raw(),
         sock,
         _lock: lock,
     });
@@ -211,21 +244,21 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
-fn winsize(cols: u16, rows: u16) -> Winsize {
-    Winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    }
-}
-
-fn spawn_pane(sh: &Arc<Shared>, h: &Hello) -> io::Result<PaneRt> {
+fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<PaneRt> {
+    let (_, cols, rows) = st.area();
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     grantpt(&master)?;
     unlockpt(&master)?;
     let name = ptsname(&master, Vec::new())?;
-    tcsetwinsize(&master, winsize(h.cols, h.rows))?;
+    tcsetwinsize(
+        &master,
+        Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )?;
     let slave = rustix::fs::open(
         &name,
         OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
@@ -244,7 +277,7 @@ fn spawn_pane(sh: &Arc<Shared>, h: &Hello) -> io::Result<PaneRt> {
             cmd.env_remove(&k);
         }
     }
-    for (k, v) in &h.env {
+    for (k, v) in &st.env {
         if CLIENT_ENV.contains(&k.as_str()) {
             cmd.env(k, v);
         }
@@ -252,14 +285,16 @@ fn spawn_pane(sh: &Arc<Shared>, h: &Hello) -> io::Result<PaneRt> {
     cmd.env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("MUSTER", "1");
-    if let Some(home) = std::env::var_os("HOME").filter(|p| Path::new(p).is_dir()) {
-        cmd.current_dir(home);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(dir) = cwd.or(home).filter(|p| p.is_dir()) {
+        cmd.current_dir(dir);
     }
     let mut child = cmd
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave))
         .spawn()?;
+    let (id, pid) = (sh.next_pane.fetch_add(1, Ordering::SeqCst), child.id());
 
     let (input, rx) = sync_channel::<Vec<u8>>(256);
     let mut writer = File::from(master.try_clone()?);
@@ -283,40 +318,87 @@ fn spawn_pane(sh: &Arc<Shared>, h: &Hello) -> io::Result<PaneRt> {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            let reply = {
-                let mut g = sh.lock();
-                let Some(p) = g.pane.as_mut() else { break };
-                let r = catch_unwind(AssertUnwindSafe(|| p.term.feed(&buf[..n])));
-                g.dirty = true;
-                r
+            let mut g = sh.lock();
+            let Some(p) = g.state.pane_mut(id) else { break };
+            let Some(reply) = guarded(|| p.term.feed(&buf[..n])) else {
+                eprintln!("muster: pane {id}: parser fault, closing the pane");
+                let _ = child.kill();
+                break;
             };
-            sh.wake.notify_all();
-            match reply {
-                Ok(r) if r.is_empty() => {}
-                Ok(r) => {
-                    let _ = replies.try_send(r);
-                }
-                Err(_) => {
-                    eprintln!("muster: pane parser fault, closing pane");
-                    let _ = child.kill();
-                    break;
-                }
+            let notes = std::mem::take(&mut p.term.notes);
+            let changed = notes.title.is_some();
+            let copy = g.state.note(id, notes);
+            if changed || g.state.focused().is_some_and(|f| f.id == id) {
+                g.dirty = true;
             }
+            drop(g);
+            sh.wake.notify_all();
+            if !reply.is_empty() {
+                let _ = replies.try_send(reply);
+            }
+            let _ = copy;
             if sh.render_waiting.load(Ordering::Relaxed) {
                 std::thread::yield_now();
             }
         }
+        drop((reader, replies));
         let _ = child.wait();
-        sh.stop()
+        let mut g = sh.lock();
+        let empty = g.state.remove_pane(id);
+        g.dirty = true;
+        g.full = true;
+        drop(g);
+        sh.wake.notify_all();
+        if empty {
+            sh.stop()
+        }
     });
 
-    let mut term = Pane::new(h.cols, h.rows, SCROLLBACK);
-    term.set_kitty(h.kitty);
+    let mut term = Pane::new(cols, rows, st.config.scrollback);
+    term.set_kitty(st.kitty);
+    term.palette = st.palette;
     Ok(PaneRt {
+        id,
         term,
         master,
         input,
+        title: String::new(),
+        pid,
     })
+}
+
+fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
+    let mut g = sh.lock();
+    if let Some(old) = g.client.take() {
+        let _ = old.send(&ServerMsg::Detached("another client attached".into()));
+        old.close();
+    }
+    g.generation += 1;
+    g.client = Some(conn.clone());
+    let d = Palette::default();
+    let st = &mut g.state;
+    st.size = (hello.cols, hello.rows);
+    st.kitty = hello.kitty;
+    st.palette = Palette {
+        fg: hello.fg.unwrap_or(d.fg),
+        bg: hello.bg.unwrap_or(d.bg),
+    };
+    st.env = hello.env.clone();
+    st.awaiting_key = false;
+    if let Err(e) = st.ensure_first(&mut |st, cwd| spawn_pane(sh, st, cwd)) {
+        let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
+        drop(g);
+        sh.stop()
+    }
+    let (kitty, palette) = (st.kitty, st.palette);
+    for tab in st.workspaces.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
+        tab.pane.term.set_kitty(kitty);
+        tab.pane.term.palette = palette;
+    }
+    st.relayout();
+    g.dirty = true;
+    g.full = true;
+    Some(g.generation)
 }
 
 fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
@@ -328,6 +410,11 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     {
         Some(ClientMsg::Hello(h)) => h,
         Some(ClientMsg::KillServer) => sh.stop(),
+        Some(ClientMsg::List) => {
+            let text = sh.lock().state.listing();
+            let _ = stream.write_all(&ServerMsg::Info(text).encode());
+            return;
+        }
         _ => return,
     };
     if stream
@@ -342,85 +429,91 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
         return;
     };
     let conn = Arc::new(Conn(Mutex::new(writer)));
-    let my_gen = {
-        let mut g = sh.lock();
-        if let Some(old) = g.client.take() {
-            let _ = old.send(&ServerMsg::Detached("another client attached".into()));
-            old.close();
-        }
-        g.generation += 1;
-        g.client = Some(conn.clone());
-        match g.pane.as_mut() {
-            Some(p) => {
-                p.term.resize(hello.cols, hello.rows);
-                let _ = tcsetwinsize(&p.master, winsize(hello.cols, hello.rows));
-                p.term.set_kitty(hello.kitty);
-            }
-            None => match spawn_pane(sh, &hello) {
-                Ok(p) => g.pane = Some(p),
-                Err(e) => {
-                    let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
-                    drop(g);
-                    sh.stop()
-                }
-            },
-        }
-        if let Some(p) = g.pane.as_mut() {
-            let d = Palette::default();
-            p.term.palette = Palette {
-                fg: hello.fg.unwrap_or(d.fg),
-                bg: hello.bg.unwrap_or(d.bg),
-            };
-        }
-        g.dirty = true;
-        g.full = true;
-        g.generation
+    let Some(my_gen) = attach(sh, &conn, &hello) else {
+        return;
     };
     sh.wake.notify_all();
     {
         let (sh, conn) = (sh.clone(), conn.clone());
         std::thread::spawn(move || render(&sh, &conn, my_gen));
     }
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        while let Some(m) = read_body(&mut stream)
+            .ok()
+            .and_then(|b| ClientMsg::decode(&b).ok())
+        {
+            if tx.send(m).is_err() {
+                break;
+            }
+        }
+    });
 
-    while let Ok(body) = read_body(&mut stream) {
-        let Ok(msg) = ClientMsg::decode(&body) else {
-            break;
+    let mut parser = Input::new(sh.lock().state.config.prefix_byte());
+    'client: loop {
+        let msg = if parser.has_pending() {
+            match rx.recv_timeout(KEY_PAUSE) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            }
         };
-        match msg {
-            ClientMsg::Input(b) => {
-                let tx = sh.lock().pane.as_ref().map(|p| p.input.clone());
-                if let Some(tx) = tx {
-                    let _ = tx.send(b);
-                }
-            }
-            ClientMsg::Paste(b) => {
-                let job = sh
-                    .lock()
-                    .pane
-                    .as_ref()
-                    .map(|p| (p.input.clone(), p.term.paste(&b)));
-                if let Some((tx, data)) = job {
-                    let _ = tx.send(data);
-                }
-            }
-            ClientMsg::Resize { cols, rows } => {
+        let tokens = match msg {
+            None => parser.flush(),
+            Some(ClientMsg::Input(b)) => parser.feed(&b),
+            Some(ClientMsg::Resize { cols, rows }) => {
                 let mut g = sh.lock();
-                if let Some(p) = g.pane.as_mut() {
-                    p.term.resize(cols, rows);
-                    let _ = tcsetwinsize(&p.master, winsize(cols, rows));
-                }
+                g.state.size = (cols, rows);
+                g.state.relayout();
                 g.dirty = true;
                 g.full = true;
                 drop(g);
                 sh.wake.notify_all();
+                continue;
             }
-            ClientMsg::Detach => {
-                let _ = conn.send(&ServerMsg::Detached("detached".into()));
+            Some(ClientMsg::KillServer) => sh.stop(),
+            Some(ClientMsg::List | ClientMsg::Hello(_)) => break,
+        };
+        let effects = {
+            let mut g = sh.lock();
+            if g.generation != my_gen {
                 break;
             }
-            ClientMsg::KillServer => sh.stop(),
-            ClientMsg::Hello(_) => break,
+            let fx = g
+                .state
+                .on_tokens(tokens, &mut |st, cwd| spawn_pane(sh, st, cwd));
+            g.dirty = true;
+            fx
+        };
+        for e in effects {
+            match e {
+                Effect::Detach => {
+                    let _ = conn.send(&ServerMsg::Detached("detached".into()));
+                    break 'client;
+                }
+                Effect::Stop => sh.stop(),
+                Effect::Reload => {
+                    let loaded = load_config(sh.uid);
+                    let mut g = sh.lock();
+                    match loaded {
+                        Ok(c) => {
+                            parser.set_prefix(c.prefix_byte());
+                            g.state.apply_config(c);
+                            g.state.message = Some("config reloaded".into());
+                        }
+                        Err(e) => g.state.message = Some(e),
+                    }
+                    g.full = true;
+                }
+                Effect::Copy(_) => {}
+            }
         }
+        sh.wake.notify_all();
     }
     let mut g = sh.lock();
     if g.generation == my_gen {
@@ -432,7 +525,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     sh.wake.notify_all();
 }
 
-fn next_snapshot(sh: &Shared, my_gen: u64) -> Option<(Snapshot, bool)> {
+fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool)> {
     sh.render_waiting.store(true, Ordering::Relaxed);
     let mut g = sh.lock();
     sh.render_waiting.store(false, Ordering::Relaxed);
@@ -443,8 +536,8 @@ fn next_snapshot(sh: &Shared, my_gen: u64) -> Option<(Snapshot, bool)> {
         if g.dirty {
             let now = Instant::now();
             let pending = g
-                .pane
-                .as_ref()
+                .state
+                .focused()
                 .and_then(|p| p.term.sync_deadline())
                 .map(|d| d.saturating_duration_since(now));
             match pending {
@@ -457,7 +550,7 @@ fn next_snapshot(sh: &Shared, my_gen: u64) -> Option<(Snapshot, bool)> {
                     continue;
                 }
                 Some(_) => {
-                    if let Some(p) = g.pane.as_mut() {
+                    if let Some(p) = g.state.focused_mut() {
                         let reply = p.term.end_sync();
                         if !reply.is_empty() {
                             let _ = p.input.try_send(reply);
@@ -472,40 +565,43 @@ fn next_snapshot(sh: &Shared, my_gen: u64) -> Option<(Snapshot, bool)> {
     }
     g.dirty = false;
     let full = std::mem::take(&mut g.full);
-    g.pane.as_ref().map(|p| (p.term.snapshot(), full))
+    Some((compose(&g.state), full))
 }
 
 fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
     let mut last: Vec<Vec<Cell>> = Vec::new();
     let mut last_meta = None;
-    while let Some((snap, full)) = next_snapshot(sh, my_gen) {
-        let resized = last.len() != snap.lines.len()
-            || last.first().map(Vec::len) != snap.lines.first().map(Vec::len);
-        let lines: Vec<(u16, Vec<Cell>)> = snap
+    while let Some((screen, full)) = next_screen(sh, my_gen) {
+        let (rows, cols) = (screen.lines.len(), screen.lines.first().map_or(0, Vec::len));
+        if rows == 0 || cols == 0 {
+            continue;
+        }
+        let resized = last.len() != rows || last.first().map(Vec::len) != Some(cols);
+        let lines: Vec<(u16, Vec<Cell>)> = screen
             .lines
             .iter()
             .enumerate()
             .filter(|(y, l)| full || resized || last[*y] != **l)
             .map(|(y, l)| (y as u16, l.clone()))
             .collect();
-        let meta = (snap.cursor, snap.shape, snap.modes, snap.kitty);
+        let meta = (screen.cursor, screen.shape, screen.modes, screen.kitty);
         if lines.is_empty() && last_meta == Some(meta) {
             continue;
         }
         let frame = Frame {
-            cols: snap.cols,
-            rows: snap.rows,
+            cols: cols as u16,
+            rows: rows as u16,
             lines,
-            cursor: snap.cursor,
-            shape: snap.shape,
-            modes: snap.modes,
-            kitty: snap.kitty,
+            cursor: screen.cursor,
+            shape: screen.shape,
+            modes: screen.modes,
+            kitty: screen.kitty,
         };
         if conn.send(&ServerMsg::Frame(frame)).is_err() {
             conn.close();
             return;
         }
-        last = snap.lines;
+        last = screen.lines;
         last_meta = Some(meta);
         std::thread::sleep(FRAME_GAP);
     }
@@ -555,6 +651,16 @@ mod tests {
         std::os::unix::fs::symlink("/tmp", t.join("muster")).unwrap();
         assert!(prepare_dir(&t, uid).is_err());
         fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn tr_13_a_fault_in_one_pane_is_contained() {
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let r: Option<u8> = guarded(|| panic!("injected parser fault"));
+        std::panic::set_hook(hook);
+        assert_eq!(r, None);
+        assert_eq!(guarded(|| 7), Some(7));
     }
 
     #[test]

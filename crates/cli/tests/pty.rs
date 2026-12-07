@@ -28,11 +28,25 @@ fn dir(name: &str) -> PathBuf {
     d
 }
 
+const PLAIN: &str = "[sidebar]\nvisible = false\n";
+
+fn write_config(d: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(d.join("muster")).unwrap();
+    std::fs::set_permissions(d.join("muster"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(d.join("muster/config.toml"), text).unwrap();
+    std::fs::set_permissions(
+        d.join("muster/config.toml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+}
+
 fn spawn(d: &PathBuf) -> Child {
     Command::new(env!("CARGO_BIN_EXE_muster"))
         .arg("__server")
         .env("XDG_RUNTIME_DIR", d)
         .env("HOME", d)
+        .env("XDG_CONFIG_HOME", d)
         .env("SHELL", "/bin/bash")
         .env("KITTY_WINDOW_ID", "7")
         .env("TERM_PROGRAM", "outer")
@@ -44,7 +58,12 @@ fn spawn(d: &PathBuf) -> Child {
 }
 
 fn server(name: &str) -> Server {
+    server_with(name, PLAIN)
+}
+
+fn server_with(name: &str, config: &str) -> Server {
     let d = dir(name);
+    write_config(&d, config);
     let child = spawn(&d);
     let sock = socket_path(&d);
     let end = Instant::now() + Duration::from_secs(5);
@@ -107,6 +126,30 @@ impl Client {
         self.send(ClientMsg::Input(s.as_bytes().to_vec()));
     }
 
+    fn prefix(&mut self, key: &str) {
+        self.keys(&format!("\x02{key}"));
+    }
+
+    fn bar(&self) -> String {
+        self.screen.last().cloned().unwrap_or_default()
+    }
+
+    fn wait_bar(&mut self, needle: &str) {
+        let start = Instant::now();
+        while !self.bar().contains(needle) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no {needle:?} in bar {:?}",
+                self.bar()
+            );
+            self.pump(Duration::from_millis(50));
+        }
+    }
+
+    fn settle(&mut self) {
+        while self.pump(Duration::from_millis(150)) {}
+    }
+
     fn text(&self) -> String {
         self.screen.join("\n")
     }
@@ -125,7 +168,7 @@ impl Client {
                 }
                 true
             }
-            Ok(ServerMsg::Hello { .. }) => true,
+            Ok(ServerMsg::Hello { .. } | ServerMsg::Info(_)) => true,
             Ok(other) => {
                 self.ended = Some(other);
                 false
@@ -188,7 +231,7 @@ fn fr_01_detach_and_reattach_keeps_the_pane() {
     a.keys("echo mark$((40+2))\r");
     a.wait_for("mark42");
     let pid = a.value("echo $$");
-    a.send(ClientMsg::Detach);
+    a.prefix("q");
     assert_eq!(a.wait_end(), ServerMsg::Detached("detached".into()));
     drop(a);
     let mut b = attach(&s, hello(100, 30));
@@ -242,9 +285,9 @@ fn tr_02_tr_03_tr_22_pane_environment() {
 fn tr_09_resize_reaches_the_program() {
     let s = server("tr09");
     let mut a = attach(&s, hello(80, 24));
-    assert_eq!(a.value("stty size"), "24 80");
+    assert_eq!(a.value("stty size"), "23 80");
     a.send(ClientMsg::Resize { cols: 50, rows: 10 });
-    assert_eq!(a.value("stty size"), "10 50");
+    assert_eq!(a.value("stty size"), "9 50");
     assert_eq!(a.screen.len(), 10);
 }
 
@@ -255,7 +298,12 @@ fn tr_10_one_megabyte_paste_arrives_intact() {
     a.keys("stty -echo; wc -c; stty echo\r");
     std::thread::sleep(Duration::from_millis(300));
     let line = format!("{}\n", "a".repeat(127));
-    a.send(ClientMsg::Paste(line.repeat(8192).into_bytes()));
+    let mut paste = b"\x1b[200~".to_vec();
+    paste.extend(line.repeat(8192).into_bytes());
+    paste.extend(b"\x1b[201~");
+    for chunk in paste.chunks(300_000) {
+        a.send(ClientMsg::Input(chunk.to_vec()));
+    }
     a.keys("\x04");
     a.wait_for("1048576");
 }
@@ -315,7 +363,7 @@ fn tr_21_second_client_takes_over() {
         ServerMsg::Detached("another client attached".into())
     );
     assert_eq!(b.value("echo $$"), pid);
-    assert_eq!(b.value("stty size"), "20 90");
+    assert_eq!(b.value("stty size"), "19 90");
 }
 
 #[test]
@@ -326,7 +374,6 @@ fn sr_04_messages_before_hello_and_garbage_do_nothing() {
     let before = a.value("echo ok");
     for first in [
         ClientMsg::Input(b"echo INJECTED\r".to_vec()).encode(),
-        ClientMsg::Paste(b"echo INJECTED\r".to_vec()).encode(),
         ClientMsg::Resize { cols: 10, rows: 5 }.encode(),
         vec![9, 0, 0, 0, 9, 2, 3, 4, 5, 6, 7, 8, 9],
         vec![255; 64],
@@ -337,7 +384,7 @@ fn sr_04_messages_before_hello_and_garbage_do_nothing() {
         assert!(read_body(&mut raw).is_err());
     }
     assert_eq!(before, "ok");
-    assert_eq!(a.value("stty size"), "24 80");
+    assert_eq!(a.value("stty size"), "23 80");
     assert!(!a.text().contains("INJECTED"));
 }
 
@@ -388,4 +435,222 @@ fn sr_09_title_report_query_gets_no_reply_through_a_real_pane() {
         "{}",
         a.text()
     );
+}
+
+fn list(s: &Server) -> String {
+    let mut raw = UnixStream::connect(socket_path(&s.dir)).unwrap();
+    raw.write_all(&ClientMsg::List.encode()).unwrap();
+    match ServerMsg::decode(&read_body(&mut raw).unwrap()).unwrap() {
+        ServerMsg::Info(t) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn fr_04_tabs_create_switch_rename_reorder_close() {
+    let s = server("fr04");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    let second = a.value("echo $$");
+    assert_ne!(first, second);
+    a.prefix("1");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("n");
+    a.settle();
+    assert_eq!(a.value("echo $$"), second);
+    a.prefix("p");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("T");
+    a.keys("build\x1b[200~ box\x1b[201~\r");
+    a.wait_bar(" 1 build box ");
+    a.prefix(">");
+    a.wait_bar(" 2 build box");
+    assert_eq!(list(&s), "main (current)\n  1 shell\n  2 build box *\n");
+    a.prefix("X");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
+    assert_eq!(a.value("echo $$"), second);
+}
+
+#[test]
+fn tr_08_new_tab_starts_in_the_focused_directory() {
+    let s = server("tr08");
+    let mut a = attach(&s, hello(100, 30));
+    let sub = s.dir.join("deep dir");
+    std::fs::create_dir(&sub).unwrap();
+    a.keys(&format!("cd '{}'\r", sub.display()));
+    a.settle();
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    assert_eq!(a.value("pwd"), sub.display().to_string());
+}
+
+#[test]
+fn fr_24_workspaces_create_pick_rename_close() {
+    let s = server("fr24");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    a.prefix("N");
+    a.keys("api\r");
+    a.wait_bar("api ");
+    let second = a.value("echo $$");
+    assert_eq!(list(&s), "main\n  1 shell *\napi (current)\n  1 shell *\n");
+    a.prefix("w");
+    a.wait_for("workspaces");
+    a.keys("k\r");
+    a.wait_bar("main ");
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("W");
+    a.keys("\x7f\x7f\x7f\x7fcore\r");
+    a.wait_bar("core ");
+    a.prefix("D");
+    a.wait_bar("api ");
+    assert_eq!(list(&s), "api (current)\n  1 shell *\n");
+    assert_eq!(a.value("echo $$"), second);
+}
+
+#[test]
+fn tr_15_exit_closes_one_tab_and_the_rest_continue() {
+    let mut s = server("tr15b");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.keys("exit\r");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
+    assert_eq!(a.value("echo $$"), first);
+    a.keys("exit\r");
+    assert_eq!(a.wait_end(), ServerMsg::Exited);
+    assert!(s.child.wait().unwrap().success());
+}
+
+#[test]
+fn fr_21_fr_27_fr_28_reload_keeps_panes_and_bad_config_keeps_old_keys() {
+    let s = server("fr28");
+    let mut a = attach(&s, hello(100, 40));
+    let pid = a.value("echo $$");
+    write_config(
+        &s.dir,
+        "[sidebar]\nvisible = false\n[keys]\nnew_tab = \"t\"\n",
+    );
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("?");
+    a.wait_for("ctrl+b t          new tab");
+    a.keys("x");
+    a.prefix("t");
+    a.wait_bar(" 2 ");
+    a.prefix("c");
+    a.wait_bar("c is not bound");
+    write_config(&s.dir, "[sidebar]\nvisible = false\n[keys]\nnew_tab = \n");
+    a.prefix("R");
+    a.wait_bar("line 4");
+    a.prefix("t");
+    a.wait_bar(" 3 ");
+    a.prefix("1");
+    a.settle();
+    assert_eq!(a.value("echo $$"), pid);
+}
+
+#[test]
+fn sr_21_config_writable_by_group_is_ignored() {
+    let d = dir("sr21");
+    write_config(&d, "[sidebar]\nvisible = false\n[keys]\nnew_tab = \"t\"\n");
+    std::fs::set_permissions(
+        d.join("muster/config.toml"),
+        std::fs::Permissions::from_mode(0o664),
+    )
+    .unwrap();
+    let child = spawn(&d);
+    let sock = socket_path(&d);
+    while UnixStream::connect(&sock).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = Server { dir: d, child };
+    let mut a = attach(&s, hello(100, 30));
+    a.wait_bar("config ignored");
+    a.prefix("t");
+    a.wait_bar("t is not bound");
+    assert!(a.text().contains('│'));
+}
+
+#[test]
+fn tr_07_prefix_twice_sends_it_once() {
+    let s = server("tr07");
+    let mut a = attach(&s, hello(100, 30));
+    a.keys("cat -v\r");
+    a.settle();
+    a.keys("\x02\x02\x02\x02\r");
+    a.wait_for("^B^B");
+    assert!(!a.text().contains("^B^B^B"));
+}
+
+#[test]
+fn tr_11_wheel_scrolls_back_and_a_key_returns() {
+    let s = server("tr11");
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'row%g' 1 60\r");
+    a.wait_for("row60");
+    assert!(!a.text().contains("row45"));
+    for _ in 0..4 {
+        a.keys("\x1b[<64;10;5M");
+    }
+    a.wait_for("row45");
+    assert!(a.text().contains("-12") && !a.text().contains("row60"));
+    a.keys("\x1b[<65;10;5M");
+    a.settle();
+    assert!(a.text().contains("-9"));
+    a.keys(" ");
+    a.wait_for("row60");
+}
+
+#[test]
+fn tr_11_wheel_goes_to_a_full_screen_program() {
+    let s = server("tr11b");
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("seq -f 'row%g' 1 200 | less\r");
+    a.wait_for("row10");
+    a.keys("\x1b[<65;10;5M\x1b[<65;10;5M");
+    a.wait_for("row16");
+    assert!(!a.text().contains("row1\n"));
+}
+
+#[test]
+fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
+    let s = server_with("fr09", "");
+    let mut a = attach(&s, hello(100, 30));
+    assert_eq!(a.value("stty size"), "29 76");
+    let first = a.value("echo $$");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    assert!(
+        a.screen[0].starts_with(" main")
+            && a.screen[1].starts_with("  1 ")
+            && a.screen[2].starts_with("  2 ")
+    );
+    a.keys("\x1b[<0;5;2M\x1b[<0;5;2m");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("b");
+    a.settle();
+    assert_eq!(a.value("stty size"), "29 100");
+}
+
+#[test]
+fn sr_04_mouse_and_paste_in_the_sidebar_never_reach_a_pane() {
+    let s = server_with("sr04b", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.keys("cat -v\r");
+    a.settle();
+    a.keys("\x1b[<0;3;9M\x1b[<0;3;9m\x1b[<0;999;999M\x1b[<64;2;2M");
+    a.keys("ok\r");
+    a.wait_for("│ok\n");
+    a.settle();
+    assert_eq!(a.text().matches("│ok").count(), 2);
+    assert!(!a.text().contains("[<") && !a.text().contains("^["));
 }
