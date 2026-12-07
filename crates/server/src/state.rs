@@ -291,6 +291,8 @@ pub enum Effect {
     Copy(String),
     EditScrollback,
     OpenLink(String),
+    /// Read the SSH config, then call `show_hosts`.
+    PickHost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -992,6 +994,19 @@ impl State {
         }
     }
 
+    /// Shows the host picker with names the server read from the SSH config.
+    pub fn show_hosts(&mut self, all: Vec<String>) {
+        if all.is_empty() {
+            self.message = Some("no hosts found in ~/.ssh/config".into());
+        } else if self.ui == Ui::Normal {
+            self.ui = Ui::Hosts {
+                all,
+                filter: String::new(),
+                sel: 0,
+            };
+        }
+    }
+
     /// Opens a new tab after the current one.
     pub fn open_tab(
         &mut self,
@@ -1335,18 +1350,7 @@ impl State {
                 self.relayout();
             }
             Action::EditScrollback => fx.push(Effect::EditScrollback),
-            Action::HostPicker => {
-                let all = crate::ssh::hosts();
-                if all.is_empty() {
-                    self.message = Some("no hosts found in ~/.ssh/config".into());
-                } else {
-                    self.ui = Ui::Hosts {
-                        all,
-                        filter: String::new(),
-                        sel: 0,
-                    };
-                }
-            }
+            Action::HostPicker => fx.push(Effect::PickHost),
         }
         if self.workspaces.is_empty() {
             fx.push(Effect::Stop);

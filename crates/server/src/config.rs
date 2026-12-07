@@ -241,7 +241,7 @@ impl Default for Config {
         Config {
             prefix: 'b',
             mouse: true,
-            scrollback: 10_000,
+            scrollback: 4_000,
             osc52_write: true,
             sidebar: true,
             sidebar_width: 24,

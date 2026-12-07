@@ -202,7 +202,7 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
         ));
     }
     if script_changed {
-        save(&script, SCRIPT, 0o700)?;
+        save(&script, SCRIPT, 0o600)?;
     }
     if hooks_changed {
         if !old.is_empty() {

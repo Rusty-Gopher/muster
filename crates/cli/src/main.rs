@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod doctor;
 mod json;
 mod setup;
 
@@ -18,6 +19,7 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
   muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
@@ -78,6 +80,9 @@ fn start_server(session: &str) -> Result<UnixStream, String> {
         .append(true)
         .mode(0o600)
         .open(&log)
+        .inspect(|f| {
+            let _ = f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+        })
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new("/proc/self/exe")
@@ -182,6 +187,15 @@ fn main() -> ExitCode {
         ["attach"] => attach(session, false),
         ["open", name] => open(session, name),
         ["ls"] => list(session),
+        ["doctor"] => {
+            let report = doctor::run(session);
+            println!("{}", report.lines.join("\n"));
+            return if report.failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
         ["setup", "claude"] => setup::claude(&mut std::io::stdin().lock(), &mut std::io::stdout()),
         ["kill-server"] => sock(session)
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))

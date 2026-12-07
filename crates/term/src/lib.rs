@@ -22,12 +22,13 @@ const MAX_OSC: usize = 4096;
 const MAX_TITLE: usize = 64;
 const MAX_COPY: usize = 100_000;
 const MAX_LINK: usize = 2048;
+/// The terminal-state crate indexes past the end of a one-column grid when a wide character arrives.
+const MIN_COLS: u16 = 2;
 const MAX_WRAP: i32 = 32;
 const STATUS_PREFIX: &[u8] = b"7717;state=";
 const MAX_STATUS: usize = 24;
 const STATUS_PER_SECOND: u32 = 20;
 const MAX_MARKS: usize = 8;
-const PIECE: usize = 16;
 
 /// Cuts off operating-system-command strings that grow past `MAX_OSC`; the parser keeps them whole in memory.
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -249,7 +250,7 @@ impl Pane {
             ..Config::default()
         };
         let size = Size {
-            cols: cols.max(1) as usize,
+            cols: cols.max(MIN_COLS) as usize,
             rows: rows.max(1) as usize,
         };
         Pane {
@@ -293,10 +294,16 @@ impl Pane {
                 .iter()
                 .position(|b| !b.is_ascii())
                 .unwrap_or(rest.len());
+            // A mark joins the cell beside the cursor, so each non-ASCII character is parsed
+            // alone and that cell is checked before anything can move the cursor away.
             let n = if ascii > 0 {
                 ascii
             } else {
-                PIECE.min(rest.len())
+                1 + rest[1..]
+                    .iter()
+                    .take(3)
+                    .take_while(|b| (0x80..0xc0).contains(*b))
+                    .count()
             };
             let in_frame = self.parser.sync_bytes_count() > 0;
             self.parser.advance(&mut self.term, &rest[..n]);
@@ -394,7 +401,7 @@ impl Pane {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.term.resize(Size {
-            cols: cols.max(1) as usize,
+            cols: cols.max(MIN_COLS) as usize,
             rows: rows.max(1) as usize,
         });
     }
@@ -586,12 +593,14 @@ impl Pane {
             }
             let mut comb = ['\0'; 2];
             if let Some(z) = c.cell.zerowidth() {
-                for (slot, m) in comb.iter_mut().zip(z) {
+                for (slot, m) in comb.iter_mut().zip(z.iter().filter(|m| !m.is_control())) {
                     *slot = *m;
                 }
             }
+            // The grid keeps a tab character in the cell where a tab landed; cells leave here printable.
+            let ch = if c.cell.c.is_control() { ' ' } else { c.cell.c };
             lines[y as usize][x] = Cell {
-                ch: c.cell.c,
+                ch,
                 comb,
                 fg,
                 bg,
@@ -724,7 +733,7 @@ mod tests {
         p.feed(b"\x1b[2J\x1b[H\x00\x01\x02\x07\x08\x1b\x7f\x9b\xc2\x9b ok");
         for line in p.snapshot().lines {
             for c in line {
-                assert!(!c.ch.is_control() || c.ch == '\0', "{:?}", c.ch);
+                assert!(!c.ch.is_control(), "{:?}", c.ch);
             }
         }
     }
@@ -818,6 +827,33 @@ mod tests {
     }
 
     #[test]
+    fn sr_07_a_tab_does_not_leave_a_control_character_in_a_cell() {
+        let mut p = Pane::new(40, 4, 10);
+        p.feed(b"a\tb\x1b[3;1H\t\t|");
+        let snap = p.snapshot();
+        assert!(snap.lines.iter().flatten().all(|c| !c.ch.is_control() && c.comb.iter().all(|m| *m == '\0' || !m.is_control())));
+        assert_eq!(
+            (
+                snap.lines[0][0].ch,
+                snap.lines[0][1].ch,
+                snap.lines[0][8].ch,
+                snap.lines[2][16].ch
+            ),
+            ('a', ' ', 'b', '|')
+        );
+    }
+
+    #[test]
+    fn tr_13_a_one_column_pane_survives_wide_characters() {
+        let mut p = Pane::new(1, 1, 10);
+        p.feed("\u{65e5}\u{672c}a\u{1f44d}\r\n\u{65e5}".as_bytes());
+        p.resize(1, 3);
+        p.feed("\u{65e5}\u{672c}".as_bytes());
+        assert_eq!(p.size().0, MIN_COLS);
+        p.snapshot();
+    }
+
+    #[test]
     fn tr_09_resize_reflows() {
         let mut p = Pane::new(20, 5, 100);
         p.feed("A".repeat(30).as_bytes());
@@ -885,7 +921,7 @@ mod tests {
         p.feed(format!("\x1b[?2026hd{marks}\r\n\r\n\r\n\r\n\r\ne{marks}\x1b[?2026l").as_bytes());
         p.feed(format!("\x1b[?2026hf{marks}").as_bytes());
         p.end_sync();
-        assert!(max_marks(&p) <= MAX_MARKS + PIECE, "{}", max_marks(&p));
+        assert!(max_marks(&p) <= MAX_MARKS + 1, "{}", max_marks(&p));
         p.feed("e\u{301}".as_bytes());
         assert_eq!(
             p.snapshot()
@@ -896,6 +932,25 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn sr_14_marks_cannot_pile_up_by_moving_the_cursor_between_them() {
+        let mut p = Pane::new(120, 4, 50);
+        p.feed(b"A");
+        let step = "\x1b[2G\u{301}\x1b[100G        ";
+        for _ in 0..3000 {
+            p.feed(step.as_bytes());
+        }
+        p.feed(step.repeat(3000).as_bytes());
+        for chunk in step.repeat(500).as_bytes().chunks(7) {
+            p.feed(chunk);
+        }
+        assert!(max_marks(&p) <= MAX_MARKS + 1, "{}", max_marks(&p));
+        let mut w = Pane::new(120, 4, 50);
+        w.feed("\u{65e5}".as_bytes());
+        w.feed("\x1b[3G\u{301}\x1b[50G".repeat(2000).as_bytes());
+        assert!(max_marks(&w) <= MAX_MARKS + 1, "{}", max_marks(&w));
     }
 
     #[test]

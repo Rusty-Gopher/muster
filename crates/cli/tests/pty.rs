@@ -49,6 +49,7 @@ fn spawn(d: &PathBuf) -> Child {
         .env("XDG_CONFIG_HOME", d)
         .env("XDG_STATE_HOME", d.join("state"))
         .env("EDITOR", d.join("fake-editor"))
+        .env("MUSTER_TEST_FAULT", "1")
         .env_remove("VISUAL")
         .env("SHELL", "/bin/bash")
         .env("KITTY_WINDOW_ID", "7")
@@ -904,7 +905,7 @@ fn fr_16_setup_shows_the_diff_and_writes_only_after_yes() {
     );
     assert_eq!(
         std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
-        0o700
+        0o600
     );
     assert!(setup(&home, "y\n").contains("already set up"));
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
@@ -1385,4 +1386,327 @@ fn tr_18_sr_11_ctrl_click_shows_the_whole_link_and_opens_it_only_on_yes() {
     a.keys("y");
     assert_eq!(wait_file(&d.join("opened")).trim(), long);
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn tr_13_an_injected_parser_fault_closes_one_pane_and_the_others_continue() {
+    let s = server("tr13");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    a.prefix("v");
+    a.wait_for("│");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    let other_tab = a.value("echo $$");
+    a.prefix("1");
+    a.settle();
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 shell (2 panes) *\n  2 shell\n"
+    );
+    a.keys("printf 'INJECT\\055\\055FAULT\\n'\r");
+    let start = Instant::now();
+    while list(&s) != "main (current)\n  1 shell *\n  2 shell\n" {
+        assert!(start.elapsed() < Duration::from_secs(10), "{}", list(&s));
+        a.pump(Duration::from_millis(50));
+    }
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("2");
+    a.settle();
+    assert_eq!(a.value("echo $$"), other_tab);
+}
+
+#[test]
+fn tr_04_full_screen_programs_draw_take_keys_and_give_the_screen_back() {
+    let s = server("tr04");
+    let mut a = attach(&s, hello(100, 20));
+    std::fs::write(
+        s.dir.join("notes.txt"),
+        (1..=200)
+            .map(|i| format!("text line {i}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    a.keys("clear; echo before-the-program\r");
+    a.wait_for("before-the-program\n");
+
+    a.keys("vim -u NONE -n notes.txt\r");
+    a.wait_for("text line 17");
+    assert!(!a.text().contains("before-the-program"));
+    a.keys("Gotyped in vim\x1b:w\r");
+    a.wait_for("written");
+    a.keys("gg/line 150\r");
+    a.wait_for("text line 150");
+    a.send(ClientMsg::Resize { cols: 70, rows: 12 });
+    a.settle();
+    assert_eq!(a.screen.len(), 12);
+    assert!(a.text().contains("text line 150"));
+    a.keys(":q\r");
+    a.wait_for("before-the-program");
+    assert!(
+        std::fs::read_to_string(s.dir.join("notes.txt"))
+            .unwrap()
+            .ends_with("typed in vim\n")
+    );
+
+    a.keys("less notes.txt\r");
+    a.wait_for("text line 5");
+    a.keys("G");
+    a.wait_for("typed in vim");
+    a.keys("q");
+    a.wait_for("before-the-program");
+
+    a.keys("MANPAGER=less man true\r");
+    a.wait_for("TRUE(1)");
+    a.keys("q");
+    a.wait_for("before-the-program");
+    assert_eq!(a.value("echo shell-is-back"), "shell-is-back");
+}
+
+#[test]
+fn tr_10_a_sixteen_megabyte_paste_arrives_intact() {
+    let s = server("tr10b");
+    let mut a = attach(&s, hello(80, 24));
+    a.keys("stty -echo; wc -c; stty echo\r");
+    std::thread::sleep(Duration::from_millis(300));
+    let line = format!("{}\n", "b".repeat(127));
+    let mut paste = b"\x1b[200~".to_vec();
+    paste.extend(line.repeat((16 << 20) / 128).into_bytes());
+    paste.extend(b"\x1b[201~");
+    for chunk in paste.chunks(1 << 20) {
+        a.send(ClientMsg::Input(chunk.to_vec()));
+    }
+    a.keys("\x04");
+    let start = Instant::now();
+    while !a.text().contains("16777216") {
+        assert!(start.elapsed() < Duration::from_secs(120), "{}", a.text());
+        a.pump(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn sr_27_doctor_reports_modes_config_clipboard_and_ssh_warnings() {
+    let s = ssh_server(
+        "sr27",
+        "osc52_write = false\n[hosts.web1]\nclipboard = true\n",
+    );
+    std::fs::write(
+        s.dir.join(".ssh/config"),
+        "Host web1\nHost *\n  ForwardAgent yes\n",
+    )
+    .unwrap();
+    let _a = attach(&s, hello(80, 24));
+    std::thread::sleep(Duration::from_millis(300));
+    let (ok, out) = muster(&s.dir, &["doctor"]);
+    assert!(ok, "{out}");
+    for want in [
+        "ok    socket directory:",
+        "mode 0700",
+        "ok    socket:",
+        "mode 0600",
+        "server for session default is running",
+        "is yours and reads without errors",
+        "local programs may set it: no",
+        "SSH hosts that may set it: web1",
+        "fake-ssh -- <host>",
+        "warn  ssh: agent forwarding is on for Host *",
+        "not a sandbox",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    std::fs::set_permissions(s.dir.join("muster"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        s.dir.join("muster/config.toml"),
+        std::fs::Permissions::from_mode(0o666),
+    )
+    .unwrap();
+    let (ok, out) = muster(&s.dir, &["doctor"]);
+    assert!(
+        !ok && out.contains("FAIL  socket directory:")
+            && out.contains("has mode 0755, expected 0700")
+            && out.contains("FAIL  config is ignored"),
+        "{out}"
+    );
+    std::fs::set_permissions(s.dir.join("muster"), std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn proc_field(pid: u32, file: &str, key: &str) -> u64 {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/{file}")).unwrap();
+    text.lines()
+        .find(|l| l.starts_with(key))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|v| v.parse().ok())
+        .unwrap()
+}
+
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    f[11].parse::<u64>().unwrap() + f[12].parse::<u64>().unwrap()
+}
+
+/// Prints the numbers for TR-16 and NFR-4 to NFR-6. Run in a release build:
+/// `cargo test --release -p muster --test pty nfr_measurements -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn nfr_measurements() {
+    let d = dir("nfr");
+    write_config(&d, PLAIN);
+    let cold = Instant::now();
+    let child = spawn(&d);
+    while UnixStream::connect(socket_path(&d)).is_err() {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    let s = Server { dir: d, child };
+    let mut a = attach(&s, hello(120, 40));
+    while a.screen.is_empty() {
+        a.pump(Duration::from_millis(1));
+    }
+    eprintln!("TR-16  cold start to first frame: {:?}", cold.elapsed());
+    a.wait_for("$");
+    drop(a);
+    let mut warm = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        let mut b = attach(&s, hello(120, 40));
+        while b.screen.is_empty() {
+            b.pump(Duration::from_millis(1));
+        }
+        warm.push(t.elapsed());
+    }
+    warm.sort();
+    eprintln!(
+        "TR-16  attach to a running server: median {:?}, slowest {:?}",
+        warm[10], warm[19]
+    );
+
+    let mut a = attach(&s, hello(120, 40));
+    a.keys("cat\r");
+    a.settle();
+    let mut lat = Vec::new();
+    for i in 0..300 {
+        let ch = (b'a' + (i % 26) as u8) as char;
+        let before = a.text().matches(ch).count();
+        let t = Instant::now();
+        a.keys(&ch.to_string());
+        while a.text().matches(ch).count() == before {
+            a.pump(Duration::from_millis(5));
+            assert!(t.elapsed() < Duration::from_secs(5), "no echo for {ch}");
+        }
+        lat.push(t.elapsed());
+        if i % 60 == 59 {
+            a.keys("\r");
+            a.settle();
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    lat.sort();
+    eprintln!(
+        "NFR-4  key to echoed frame: median {:?}, 95th {:?}, slowest {:?}",
+        lat[150], lat[285], lat[299]
+    );
+    a.keys("\x04");
+    a.settle();
+
+    for _ in 0..19 {
+        a.prefix("c");
+        a.settle();
+    }
+    assert_eq!(list(&s).lines().count(), 21);
+    std::thread::sleep(Duration::from_secs(3));
+    let (pid, hz) = (s.child.id(), 100.0);
+    let (t0, c0) = (Instant::now(), cpu_ticks(pid));
+    std::thread::sleep(Duration::from_secs(20));
+    let used = (cpu_ticks(pid) - c0) as f64 / hz / t0.elapsed().as_secs_f64() * 100.0;
+    eprintln!("NFR-5  server CPU with 20 quiet panes, client attached: {used:.2}% of one core");
+    eprintln!(
+        "NFR-6  server memory with 20 fresh panes: {} MB",
+        proc_field(pid, "status", "VmRSS:") / 1024
+    );
+
+    for n in 1..=20 {
+        if n <= 9 {
+            a.prefix(&n.to_string());
+        } else {
+            a.prefix("n");
+        }
+        a.keys("seq -f 'scrollback filler line number %.0f with some more text to make it longer' 1 12000 | cat; clear\r");
+        a.settle();
+    }
+    std::thread::sleep(Duration::from_secs(8));
+    eprintln!(
+        "NFR-6  server memory with 20 panes at full scrollback, 120 columns wide: {} MB",
+        proc_field(pid, "status", "VmRSS:") / 1024
+    );
+}
+
+#[test]
+fn sr_22_a_log_or_state_directory_left_open_is_closed_again() {
+    let d = dir("sr22");
+    write_config(&d, PLAIN);
+    std::fs::write(d.join("muster/default.log"), "old\n").unwrap();
+    std::fs::set_permissions(
+        d.join("muster/default.log"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.join("state/muster")).unwrap();
+    std::fs::set_permissions(
+        d.join("state/muster"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.join("muster/workspaces")).unwrap();
+    std::fs::write(d.join("muster/workspaces/one.toml"), "[[tab]]\n").unwrap();
+    std::fs::set_permissions(
+        d.join("muster/workspaces/one.toml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let (ok, out) = muster(&d, &["open", "one"]);
+    assert!(ok, "{out}");
+    let mode = |p: &str| std::fs::metadata(d.join(p)).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode("muster/default.log"), 0o600);
+    let start = Instant::now();
+    while !d.join("state/muster/default.layout.toml").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "layout never saved"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        (
+            mode("state/muster"),
+            mode("state/muster/default.layout.toml")
+        ),
+        (0o700, 0o600)
+    );
+    assert!(muster(&d, &["kill-server"]).0);
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn sr_04_a_replaced_client_cannot_resize_the_session() {
+    let s = server("sr04c");
+    let mut a = attach(&s, hello(100, 30));
+    a.wait_for("$");
+    for _ in 0..400 {
+        a.send(ClientMsg::Resize { cols: 20, rows: 5 });
+        a.send(ClientMsg::Resize {
+            cols: 100,
+            rows: 30,
+        });
+    }
+    a.send(ClientMsg::Resize { cols: 20, rows: 5 });
+    let mut b = attach(&s, hello(90, 20));
+    b.settle();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(b.value("stty size"), "19 90");
 }

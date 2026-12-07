@@ -147,6 +147,48 @@ pub fn hosts_in(config: &Path) -> Vec<String> {
     walk.hosts
 }
 
+/// Forwarding turned on for every host or for a wildcard pattern (SR-17). Looks at this file only.
+pub fn forwarding_warnings(config: &Path) -> Vec<String> {
+    let Some((text, _)) = read_bounded(config) else {
+        return Vec::new();
+    };
+    let mut scope = "every host (set before any Host line)".to_string();
+    let mut wide = true;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let (key, rest) = line
+            .split_once(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or((line, ""));
+        let rest = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+            .trim_matches('"');
+        if key.eq_ignore_ascii_case("host") {
+            wide = rest
+                .split_whitespace()
+                .any(|p| p.contains('*') || p.contains('?'));
+            scope = format!("Host {}", clean(rest));
+        } else if key.eq_ignore_ascii_case("match") {
+            wide = true;
+            scope = format!("Match {}", clean(rest));
+        } else if wide && rest.eq_ignore_ascii_case("yes") && out.len() < 20 {
+            for (name, what) in [
+                ("forwardagent", "agent forwarding"),
+                ("forwardx11", "X11 forwarding"),
+            ] {
+                if key.eq_ignore_ascii_case(name) {
+                    out.push(format!("{what} is on for {scope}; a compromised server could use your keys or display"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn clean(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(60).collect()
+}
+
 pub fn hosts() -> Vec<String> {
     std::env::var_os("HOME")
         .map(|h| hosts_in(&PathBuf::from(h).join(".ssh").join("config")))
@@ -272,6 +314,30 @@ mod tests {
             "{}",
             hosts.len()
         );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sr_17_forwarding_for_wildcard_hosts_is_reported() {
+        let d = std::env::temp_dir().join(format!("muster-ssh-fwd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a"), "ForwardX11 yes\nHost one\n  ForwardAgent yes\nHost *.corp two\n  ForwardAgent=yes\n  ForwardX11 no\nHost *\n  forwardagent \"yes\"\nMatch all\n  ForwardAgent yes\n").unwrap();
+        let w = forwarding_warnings(&d.join("a"));
+        assert_eq!(w.len(), 4, "{w:?}");
+        assert!(
+            w[0].starts_with("X11 forwarding is on for every host")
+                && w[1].contains("Host *.corp two")
+                && w[2].contains("Host *")
+                && w[3].contains("Match all")
+        );
+        std::fs::write(
+            d.join("b"),
+            "Host one two\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n",
+        )
+        .unwrap();
+        assert!(forwarding_warnings(&d.join("b")).is_empty());
+        assert!(forwarding_warnings(&d.join("missing")).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -33,7 +33,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -96,6 +96,8 @@ struct Shared {
     inner: Mutex<Inner>,
     wake: Condvar,
     render_waiting: AtomicBool,
+    /// Threads currently waiting for `inner`.
+    waiting: AtomicUsize,
     connections: AtomicUsize,
     next_pane: AtomicU64,
     uid: u32,
@@ -108,7 +110,10 @@ struct Shared {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        guard
     }
 
     fn stop(&self) -> ! {
@@ -257,6 +262,7 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
             .recursive(true)
             .mode(0o700)
             .create(dir);
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
@@ -309,7 +315,8 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
     })
 }
 
-fn open_workspace(sh: &Arc<Shared>, st: &mut State, name: &str) -> Result<String, String> {
+/// Reads a workspace file. Done before the state lock is taken.
+fn read_workspace(uid: u32, name: &str) -> Result<(String, Vec<config::TabSpec>), String> {
     if !valid_name(name) {
         return Err("not a workspace name".into());
     }
@@ -317,12 +324,10 @@ fn open_workspace(sh: &Arc<Shared>, st: &mut State, name: &str) -> Result<String
         .ok_or("HOME is not set")?
         .with_file_name("workspaces")
         .join(format!("{name}.toml"));
-    let text = config::read_own(&path, sh.uid)?;
+    let text = config::read_own(&path, uid)?;
     let (title, tabs) =
         config::parse_workspace(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let title = title.unwrap_or_else(|| name.to_string());
-    let count = st.add_workspace(&title, &tabs, false, &mut |st, l| spawn_pane(sh, st, l))?;
-    Ok(format!("opened {title} with {count} tabs"))
+    Ok((title.unwrap_or_else(|| name.to_string()), tabs))
 }
 
 pub fn run(session: &str) -> Result<(), String> {
@@ -381,6 +386,7 @@ pub fn run(session: &str) -> Result<(), String> {
         }),
         wake: Condvar::new(),
         render_waiting: AtomicBool::new(false),
+        waiting: AtomicUsize::new(0),
         connections: AtomicUsize::new(0),
         next_pane: AtomicU64::new(1),
         uid: uid.as_raw(),
@@ -549,7 +555,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     let sh = sh.clone();
     let cleanup = launch.cleanup.clone();
     std::thread::spawn(move || {
-        let mut buf = vec![0u8; 65536];
+        let mut buf = vec![0u8; 16384];
         loop {
             let n = match reader.read(&mut buf) {
                 Ok(0) => break,
@@ -559,7 +565,16 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             };
             let mut g = sh.lock();
             let Some(p) = g.state.pane_mut(id) else { break };
-            let Some(reply) = guarded(|| p.term.feed(&buf[..n])) else {
+            let Some(reply) = guarded(|| {
+                // Test builds only: lets a test make this pane's parser fail (TR-13).
+                #[cfg(debug_assertions)]
+                if std::env::var_os("MUSTER_TEST_FAULT").is_some()
+                    && buf[..n].windows(13).any(|w| w == b"INJECT--FAULT")
+                {
+                    panic!("injected parser fault");
+                }
+                p.term.feed(&buf[..n])
+            }) else {
                 eprintln!("muster: pane {id}: parser fault, closing the pane");
                 p.hang_up();
                 break;
@@ -579,8 +594,9 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             if let Some(text) = copy {
                 send_to_clipboard(&sh, text);
             }
-            if sh.render_waiting.load(Ordering::Relaxed) {
-                std::thread::yield_now();
+            // A pane that floods output must not keep the lock from keys, drawing or other panes.
+            if sh.waiting.load(Ordering::SeqCst) > 0 || sh.render_waiting.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_micros(200));
             }
         }
         drop((reader, replies));
@@ -634,11 +650,14 @@ fn send_to_clipboard(sh: &Shared, text: String) {
 }
 
 fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
+    // Read before the lock is taken; it is only used when the server has no tabs yet.
+    let saved = sh
+        .layout
+        .as_ref()
+        .and_then(|p| config::read_own(p, sh.uid).ok())
+        .and_then(|t| config::parse_layout(&t).ok());
     let mut g = sh.lock();
-    if let Some(old) = g.client.take() {
-        let _ = old.send(&ServerMsg::Detached("another client attached".into()));
-        old.close();
-    }
+    let old = g.client.take();
     g.generation += 1;
     g.client = Some(conn.clone());
     let d = Palette::default();
@@ -651,12 +670,7 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     };
     st.env = hello.env.clone();
     st.awaiting_key = false;
-    let saved = sh
-        .layout
-        .as_ref()
-        .filter(|_| st.workspaces.is_empty())
-        .and_then(|p| config::read_own(p, sh.uid).ok())
-        .and_then(|t| config::parse_layout(&t).ok());
+    let saved = saved.filter(|_| st.workspaces.is_empty());
     for (name, tabs) in saved.unwrap_or_default() {
         if let Err(e) = st.add_workspace(&name, &tabs, true, &mut |st, l| spawn_pane(sh, st, l)) {
             st.message = Some(format!("could not restore {name}: {e}"));
@@ -666,8 +680,8 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
         st.ws = 0;
     }
     if let Err(e) = st.ensure_first(&mut |st, cwd| spawn_pane(sh, st, cwd)) {
-        let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
         drop(g);
+        let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
         sh.stop()
     }
     let (kitty, palette) = (st.kitty, st.palette);
@@ -683,7 +697,14 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     st.relayout();
     g.dirty = true;
     g.full = true;
-    Some(g.generation)
+    let generation = g.generation;
+    drop(g);
+    // Told after the lock is released: a client that has stopped reading cannot stall the panes.
+    if let Some(old) = old {
+        let _ = old.send(&ServerMsg::Detached("another client attached".into()));
+        old.close();
+    }
+    Some(generation)
 }
 
 fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
@@ -701,12 +722,18 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             return;
         }
         Some(ClientMsg::Open { name, env }) => {
+            let spec = read_workspace(sh.uid, &name);
             let mut g = sh.lock();
             if g.state.env.is_empty() {
                 g.state.env = env;
             }
-            let reply =
-                open_workspace(sh, &mut g.state, &name).unwrap_or_else(|e| format!("error: {e}"));
+            let opened = spec.and_then(|(title, tabs)| {
+                let count = g
+                    .state
+                    .add_workspace(&title, &tabs, false, &mut |st, l| spawn_pane(sh, st, l))?;
+                Ok(format!("opened {title} with {count} tabs"))
+            });
+            let reply = opened.unwrap_or_else(|e: String| format!("error: {e}"));
             g.dirty = true;
             g.full = true;
             drop(g);
@@ -736,7 +763,8 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
         let (sh, conn) = (sh.clone(), conn.clone());
         std::thread::spawn(move || render(&sh, &conn, my_gen));
     }
-    let (tx, rx) = channel();
+    // Bounded, so a peer that sends faster than it is served waits instead of filling memory.
+    let (tx, rx) = sync_channel(32);
     std::thread::spawn(move || {
         while let Some(m) = read_body(&mut stream)
             .ok()
@@ -767,6 +795,9 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             Some(ClientMsg::Input(b)) => parser.feed(&b),
             Some(ClientMsg::Resize { cols, rows }) => {
                 let mut g = sh.lock();
+                if g.generation != my_gen {
+                    break;
+                }
                 g.state.size = (cols, rows);
                 g.state.relayout();
                 g.dirty = true;
@@ -817,6 +848,10 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     if !started {
                         g.state.message = Some("no program to open links; install xdg-utils or set opener in the config".into());
                     }
+                }
+                Effect::PickHost => {
+                    let all = ssh::hosts();
+                    sh.lock().state.show_hosts(all);
                 }
                 Effect::EditScrollback => {
                     let mut g = sh.lock();
@@ -880,7 +915,18 @@ fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool, bool)
     g.dirty = false;
     let full = std::mem::take(&mut g.full);
     let bell = std::mem::take(&mut g.bell);
-    Some((compose(&g.state), full, bell))
+    // A fault while drawing must not end the client's updates (TR-13); that frame is skipped.
+    let screen = guarded(|| compose(&g.state)).unwrap_or_else(|| {
+        eprintln!("muster: fault while drawing a frame");
+        compose::Screen {
+            lines: Vec::new(),
+            cursor: (0, 0),
+            shape: muster_proto::Shape::Block,
+            modes: 0,
+            kitty: 0,
+        }
+    });
+    Some((screen, full, bell))
 }
 
 fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
