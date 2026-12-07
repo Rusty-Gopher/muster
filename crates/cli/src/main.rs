@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use muster_proto::{ClientMsg, socket_path};
+use muster_proto::{ClientMsg, ServerMsg, read_body, socket_path};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -14,11 +14,13 @@ const HELP: &str = "muster - terminal multiplexer for Claude Code
 Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
+  muster ls            list workspaces and tabs
   muster kill-server   stop the server and every pane
   muster --version
   muster --help
 
-Keys: ctrl+b q detaches. ctrl+b ctrl+b sends ctrl+b.";
+Keys: ctrl+b ? lists every key. ctrl+b q detaches.
+Config: ~/.config/muster/config.toml";
 
 fn sock() -> Result<PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -77,6 +79,19 @@ fn attach(start: bool) -> Result<String, String> {
     muster_client::attach(stream)
 }
 
+fn list() -> Result<String, String> {
+    let mut s = UnixStream::connect(sock()?).map_err(|_| "no server is running".to_string())?;
+    s.write_all(&ClientMsg::List.encode())
+        .map_err(|e| e.to_string())?;
+    match read_body(&mut s)
+        .ok()
+        .and_then(|b| ServerMsg::decode(&b).ok())
+    {
+        Some(ServerMsg::Info(text)) => Ok(text.trim_end().to_string()),
+        _ => Err("the server did not answer".into()),
+    }
+}
+
 fn fallback_shell(why: &str) -> ExitCode {
     eprintln!("muster: {why}");
     if std::env::var_os("MUSTER").is_none() {
@@ -108,6 +123,7 @@ fn main() -> ExitCode {
             Err(why) => return fallback_shell(&why),
         },
         ["attach"] => attach(false),
+        ["ls"] => list(),
         ["kill-server"] => sock()
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))
             .and_then(|mut s| {

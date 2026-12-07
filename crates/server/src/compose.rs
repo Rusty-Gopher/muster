@@ -126,6 +126,23 @@ pub fn compose(s: &State) -> Screen {
         }
     }
     screen.modes |= mouse;
+    let copying = s.ui == Ui::Copy || matches!(s.ui, Ui::Prompt(crate::state::Prompt::Search, _));
+    if let Some(p) = s.focused().filter(|_| copying) {
+        let offset = p.term.offset() as i32;
+        if let Some((a, b)) = s.copy.selection() {
+            for (y, line) in lines.iter_mut().enumerate().take(rows) {
+                let l = y as i32 - offset;
+                for (x, cell) in line.iter_mut().skip(x0).take(cols).enumerate() {
+                    if (l, x) >= a && (l, x) <= b {
+                        cell.attrs ^= attr::REVERSE;
+                    }
+                }
+            }
+        }
+        let y = (s.copy.line + offset).clamp(0, rows as i32 - 1) as u16;
+        screen.cursor = ((x0 + s.copy.col).min(w - 1) as u16, y);
+        screen.modes |= mode::CURSOR_VISIBLE;
+    }
 
     if x0 > 0 {
         for (y, line) in lines.iter_mut().enumerate().take(rows) {
@@ -210,6 +227,9 @@ pub fn compose(s: &State) -> Screen {
         }
         let note = match (&s.message, s.awaiting_key) {
             (Some(m), _) => m.clone(),
+            (None, _) if s.ui == Ui::Copy => {
+                "copy: v select  y copy  / search  n N next  q quit".into()
+            }
             (None, true) => format!("ctrl+{} -", s.config.prefix),
             _ => String::new(),
         };

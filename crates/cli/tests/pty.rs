@@ -654,3 +654,85 @@ fn sr_04_mouse_and_paste_in_the_sidebar_never_reach_a_pane() {
     assert_eq!(a.text().matches("│ok").count(), 2);
     assert!(!a.text().contains("[<") && !a.text().contains("^["));
 }
+
+fn clip_config(d: &std::path::Path, extra: &str) -> String {
+    format!(
+        "clipboard = [\"/bin/sh\", \"-c\", \"cat > '{}'\"]\n{extra}[sidebar]\nvisible = false\n",
+        d.join("clip").display()
+    )
+}
+
+fn wait_file(path: &std::path::Path) -> String {
+    let start = Instant::now();
+    loop {
+        if let Some(t) = std::fs::read_to_string(path).ok().filter(|t| !t.is_empty()) {
+            return t;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{} never written",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn fr_06_fr_07_search_scrollback_and_copy_to_the_clipboard() {
+    let d = dir("fr07");
+    let s = server_with("fr07", &clip_config(&d, ""));
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'needle-%g here' 1 80\r");
+    a.wait_for("needle-80");
+    a.prefix("[");
+    a.wait_bar("copy:");
+    a.keys("/needle-7 \r");
+    a.wait_for("needle-7 here");
+    a.keys("v$y");
+    a.wait_bar("copied 13 characters");
+    assert_eq!(wait_file(&d.join("clip")), "needle-7 here");
+    a.wait_for("needle-80");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn sr_08_pane_clipboard_write_follows_the_config_and_read_is_denied() {
+    let d = dir("sr08");
+    let s = server_with("sr08", &clip_config(&d, ""));
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("printf '\\033]52;c;?\\007'; printf '\\033]52;c;ZnJvbS1wYW5l\\007'\r");
+    assert_eq!(wait_file(&d.join("clip")), "from-pane");
+    assert_eq!(a.value("echo still-here"), "still-here");
+
+    let d2 = dir("sr08off");
+    let s2 = server_with("sr08b", &clip_config(&d2, "osc52_write = false\n"));
+    let mut b = attach(&s2, hello(100, 12));
+    b.keys("printf '\\033]52;c;ZnJvbS1wYW5l\\007'; echo fin$((1+1))\r");
+    b.wait_for("fin2");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!d2.join("clip").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+    std::fs::remove_dir_all(&d2).unwrap();
+}
+
+#[test]
+fn fr_07_a_hung_clipboard_helper_does_not_freeze_the_interface() {
+    let s = server_with(
+        "fr07b",
+        "clipboard = [\"/bin/sleep\", \"600\"]\n[sidebar]\nvisible = false\n",
+    );
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("echo some text\r");
+    a.settle();
+    a.prefix("[");
+    a.wait_bar("copy:");
+    a.keys("kv$y");
+    a.wait_bar("copied");
+    let start = Instant::now();
+    assert_eq!(a.value("echo alive"), "alive");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+}

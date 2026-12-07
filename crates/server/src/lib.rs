@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod clipboard;
 pub mod compose;
 pub mod config;
+pub mod copy;
 pub mod input;
 pub mod keys;
 pub mod state;
@@ -336,7 +338,9 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
             if !reply.is_empty() {
                 let _ = replies.try_send(reply);
             }
-            let _ = copy;
+            if let Some(text) = copy {
+                send_to_clipboard(&sh, text);
+            }
             if sh.render_waiting.load(Ordering::Relaxed) {
                 std::thread::yield_now();
             }
@@ -365,6 +369,17 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         title: String::new(),
         pid,
     })
+}
+
+fn send_to_clipboard(sh: &Shared, text: String) {
+    let mut g = sh.lock();
+    match clipboard::helper(&g.state.config.clipboard, &g.state.env) {
+        Some(command) => clipboard::copy(command, g.state.env.clone(), text),
+        None => {
+            g.state.message = Some("no clipboard tool found; install wl-clipboard or xclip, or set clipboard in the config".into());
+            g.dirty = true;
+        }
+    }
 }
 
 fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
@@ -510,7 +525,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     }
                     g.full = true;
                 }
-                Effect::Copy(_) => {}
+                Effect::Copy(text) => send_to_clipboard(sh, text),
             }
         }
         sh.wake.notify_all();

@@ -1,6 +1,7 @@
 //! Workspaces, tabs and what each key does. No sockets or threads here.
 
 use crate::config::{ACTIONS, Action, Config};
+use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Token};
 use crate::keys::{self, Key};
 use muster_proto::mode;
@@ -89,6 +90,7 @@ pub enum Prompt {
     RenameTab,
     RenameWorkspace,
     NewWorkspace,
+    Search,
 }
 
 impl Prompt {
@@ -97,6 +99,7 @@ impl Prompt {
             Prompt::RenameTab => "rename tab",
             Prompt::RenameWorkspace => "rename workspace",
             Prompt::NewWorkspace => "new workspace",
+            Prompt::Search => "search",
         }
     }
 }
@@ -107,6 +110,7 @@ pub enum Ui {
     Prompt(Prompt, String),
     Help,
     Picker(usize),
+    Copy,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,6 +141,7 @@ pub struct State {
     pub kitty: bool,
     pub palette: Palette,
     pub env: Vec<(String, String)>,
+    pub copy: Copy,
 }
 
 impl State {
@@ -153,6 +158,7 @@ impl State {
             kitty: false,
             palette: Palette::default(),
             env: Vec::new(),
+            copy: Copy::default(),
         }
     }
 
@@ -373,8 +379,28 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::Copy => {
+                let mut copy = std::mem::take(&mut self.copy);
+                let outcome = self
+                    .focused_mut()
+                    .map_or(Outcome::Exit, |p| copy.key(&mut p.term, key));
+                self.copy = copy;
+                self.ui = Ui::Copy;
+                match outcome {
+                    Outcome::Stay => {}
+                    Outcome::Exit => self.ui = Ui::Normal,
+                    Outcome::NotFound => self.message = Some("no match".into()),
+                    Outcome::AskSearch => self.ui = Ui::Prompt(Prompt::Search, String::new()),
+                    Outcome::Yank(text) => {
+                        self.ui = Ui::Normal;
+                        self.message = Some(format!("copied {} characters", text.chars().count()));
+                        fx.push(Effect::Copy(text));
+                    }
+                }
+            }
             Ui::Prompt(kind, mut text) => match key {
                 Key::Enter => self.submit(kind, &text, spawn),
+                Key::Esc | Key::Ctrl('c') if kind == Prompt::Search => self.ui = Ui::Copy,
                 Key::Esc | Key::Ctrl('c') => {}
                 other => {
                     match other {
@@ -406,6 +432,18 @@ impl State {
     fn submit(&mut self, kind: Prompt, text: &str, spawn: Spawn) {
         let name = clean_label(text).trim().to_string();
         match kind {
+            Prompt::Search => {
+                self.ui = Ui::Copy;
+                let mut copy = std::mem::take(&mut self.copy);
+                copy.query = clean_label(text);
+                if !self
+                    .focused_mut()
+                    .is_some_and(|p| copy.search(&mut p.term, false))
+                {
+                    self.message = Some("no match".into());
+                }
+                self.copy = copy;
+            }
             Prompt::RenameTab => {
                 if let Some(t) = self
                     .workspaces
@@ -506,7 +544,12 @@ impl State {
                     self.drop_tab(wi, 0).pane.hang_up();
                 }
             }
-            Action::CopyMode => self.message = Some("copy mode is not built yet".into()),
+            Action::CopyMode => {
+                if let Some(p) = self.focused() {
+                    self.copy = Copy::start(&p.term);
+                    self.ui = Ui::Copy;
+                }
+            }
         }
         if self.workspaces.is_empty() {
             fx.push(Effect::Stop);
@@ -514,6 +557,20 @@ impl State {
     }
 
     fn mouse(&mut self, m: Mouse) {
+        if self.ui == Ui::Copy && m.button & 64 != 0 {
+            let key = if m.button & 1 == 0 {
+                Key::Up
+            } else {
+                Key::Down
+            };
+            let mut copy = std::mem::take(&mut self.copy);
+            if let Some(p) = self.focused_mut() {
+                for _ in 0..WHEEL_LINES {
+                    copy.key(&mut p.term, key);
+                }
+            }
+            self.copy = copy;
+        }
         if self.ui != Ui::Normal {
             return;
         }

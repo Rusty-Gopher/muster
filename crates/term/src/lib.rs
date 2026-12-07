@@ -383,7 +383,8 @@ impl Pane {
         (self.term.columns() as u16, self.term.screen_lines() as u16)
     }
 
-    /// Text of one line; 0 is the top of the live screen, negative is scrollback.
+    /// Cells of one line by column; 0 is the top of the live screen, negative is scrollback.
+    /// The second half of a wide character is `'\0'`.
     pub fn line_text(&self, line: i32) -> Vec<char> {
         if line < self.term.topmost_line().0 || line > self.term.bottommost_line().0 {
             return Vec::new();
@@ -391,11 +392,17 @@ impl Pane {
         let row = &self.term.grid()[Line(line)];
         (0..self.term.columns())
             .map(|c| &row[Column(c)])
-            .filter(|c| {
-                !c.flags
+            .map(|c| {
+                if c.flags
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    '\0'
+                } else if c.c.is_control() {
+                    ' '
+                } else {
+                    c.c
+                }
             })
-            .map(|c| if c.c.is_control() { ' ' } else { c.c })
             .collect()
     }
 
