@@ -1,0 +1,19 @@
+[package]
+name = "muster"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+muster-proto.workspace = true
+muster-server.workspace = true
+muster-client.workspace = true
+rustix.workspace = true
+
+[[bin]]
+name = "muster"
+path = "src/main.rs"
