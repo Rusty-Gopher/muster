@@ -272,6 +272,12 @@ impl State {
     }
 
     fn drop_tab(&mut self, wi: usize, ti: usize) -> Tab {
+        // A prompt or copy cursor that belonged to the closing pane must not act on its neighbour.
+        if wi == self.ws && self.workspaces[wi].active == ti {
+            self.ui = Ui::Normal;
+            self.copy = Copy::default();
+            self.awaiting_key = false;
+        }
         let w = &mut self.workspaces[wi];
         let tab = w.tabs.remove(ti);
         if w.active > ti || w.active >= w.tabs.len() {
@@ -574,7 +580,7 @@ impl State {
         if self.ui != Ui::Normal {
             return;
         }
-        let (x0, _, rows) = self.area();
+        let (x0, cols, rows) = self.area();
         if m.x < x0 {
             if !m.release && m.button == 0 {
                 match self.sidebar_rows().get(m.y as usize) {
@@ -588,7 +594,7 @@ impl State {
             }
             return;
         }
-        if m.y >= rows {
+        if m.y >= rows || m.x >= x0 + cols {
             return;
         }
         let Some(p) = self.focused_mut() else { return };
@@ -612,7 +618,9 @@ impl State {
             }
             return;
         }
-        if m.button & 32 != 0 && modes & (mode::MOUSE_DRAG | mode::MOUSE_MOTION) == 0 {
+        let (moving, held) = (m.button & 32 != 0, m.button & 3 != 3);
+        let allowed = modes & mode::MOUSE_MOTION != 0 || (held && modes & mode::MOUSE_DRAG != 0);
+        if moving && !allowed {
             return;
         }
         let (x, y) = (m.x - x0, m.y);
@@ -652,5 +660,138 @@ impl State {
             prefix
         ));
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, sync_channel};
+
+    fn pane(id: u64, setup: &[u8]) -> (PaneRt, Receiver<Vec<u8>>) {
+        let (input, rx) = sync_channel(64);
+        let mut term = Pane::new(76, 29, 100);
+        term.feed(setup);
+        let master = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        (
+            PaneRt {
+                id,
+                term,
+                master,
+                input,
+                title: String::new(),
+                pid: 0,
+            },
+            rx,
+        )
+    }
+
+    fn state(setup: &[u8]) -> (State, Receiver<Vec<u8>>) {
+        let mut s = State::new(Config::default());
+        s.size = (100, 30);
+        let (p, rx) = pane(1, setup);
+        s.workspaces.push(Workspace {
+            name: "main".into(),
+            tabs: vec![Tab {
+                name: None,
+                pane: p,
+            }],
+            active: 0,
+        });
+        (s, rx)
+    }
+
+    fn click(s: &mut State, button: u16, x: u16, y: u16) {
+        s.on_tokens(
+            vec![Token::Mouse(Mouse {
+                button,
+                x,
+                y,
+                release: false,
+            })],
+            &mut |_, _| Err(io::Error::other("no")),
+        );
+    }
+
+    #[test]
+    fn fr_08_mouse_is_moved_into_pane_coordinates() {
+        let (mut s, rx) = state(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(s.area(), (24, 76, 29));
+        click(&mut s, 0, 30, 5);
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[<0;7;6M");
+        let (mut s, rx) = state(b"\x1b[?1000h");
+        click(&mut s, 0, 24, 0);
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[M !!");
+    }
+
+    #[test]
+    fn fr_08_mouse_outside_the_pane_or_unasked_for_is_not_sent() {
+        let (mut s, rx) = state(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+        for (button, x, y) in [
+            (0, 100, 5),
+            (0, 500, 5),
+            (0, 30, 29),
+            (0, 30, 400),
+            (0, 3, 20),
+            (35, 30, 5),
+        ] {
+            click(&mut s, button, x, y);
+            assert!(rx.try_recv().is_err(), "{button} {x} {y}");
+        }
+        click(&mut s, 32, 30, 5);
+        assert!(rx.try_recv().is_ok());
+        let (mut s, rx) = state(b"");
+        click(&mut s, 0, 30, 5);
+        click(&mut s, 32, 30, 5);
+        assert!(rx.try_recv().is_err());
+        let (mut s, rx) = state(b"\x1b[?1003h\x1b[?1006h");
+        click(&mut s, 35, 30, 5);
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[<35;7;6M");
+    }
+
+    #[test]
+    fn sr_04_a_prompt_does_not_carry_over_when_its_pane_closes() {
+        let (mut s, _rx) = state(b"");
+        let (second, _rx2) = pane(2, b"");
+        s.workspaces[0].tabs.push(Tab {
+            name: None,
+            pane: second,
+        });
+        s.workspaces[0].active = 1;
+        s.ui = Ui::Prompt(Prompt::RenameTab, "wrong".into());
+        assert!(!s.remove_pane(2));
+        assert_eq!(s.ui, Ui::Normal);
+        s.on_tokens(vec![Token::Raw(b"\r".to_vec())], &mut |_, _| {
+            Err(io::Error::other("no"))
+        });
+        assert_eq!(s.workspaces[0].tabs[0].name, None);
+
+        s.ui = Ui::Copy;
+        s.copy.anchor = Some((-5, 3));
+        assert!(s.remove_pane(1));
+        assert_eq!((s.ui.clone(), s.copy.anchor), (Ui::Normal, None));
+    }
+
+    #[test]
+    fn sr_04_keys_reach_only_the_focused_pane() {
+        let (mut s, rx1) = state(b"");
+        let (second, rx2) = pane(2, b"");
+        s.workspaces[0].tabs.push(Tab {
+            name: None,
+            pane: second,
+        });
+        s.on_tokens(
+            vec![Token::Raw(b"one".to_vec()), Token::Paste(b"p".to_vec())],
+            &mut |_, _| Err(io::Error::other("no")),
+        );
+        s.on_tokens(
+            vec![Token::Prefix, Token::Raw(b"2two".to_vec())],
+            &mut |_, _| Err(io::Error::other("no")),
+        );
+        assert_eq!(
+            rx1.try_iter().collect::<Vec<_>>(),
+            vec![b"one".to_vec(), b"p".to_vec()]
+        );
+        assert_eq!(rx2.try_iter().collect::<Vec<_>>(), vec![b"two".to_vec()]);
     }
 }

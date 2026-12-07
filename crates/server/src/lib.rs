@@ -94,6 +94,7 @@ struct Shared {
     connections: AtomicUsize,
     next_pane: AtomicU64,
     uid: u32,
+    clipboard: Arc<clipboard::Clipboard>,
     sock: PathBuf,
     _lock: File,
 }
@@ -223,6 +224,7 @@ pub fn run() -> Result<(), String> {
         connections: AtomicUsize::new(0),
         next_pane: AtomicU64::new(1),
         uid: uid.as_raw(),
+        clipboard: clipboard::Clipboard::start(),
         sock,
         _lock: lock,
     });
@@ -374,7 +376,11 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
 fn send_to_clipboard(sh: &Shared, text: String) {
     let mut g = sh.lock();
     match clipboard::helper(&g.state.config.clipboard, &g.state.env) {
-        Some(command) => clipboard::copy(command, g.state.env.clone(), text),
+        Some(command) => sh.clipboard.submit(clipboard::Job {
+            command,
+            env: g.state.env.clone(),
+            text,
+        }),
         None => {
             g.state.message = Some("no clipboard tool found; install wl-clipboard or xclip, or set clipboard in the config".into());
             g.dirty = true;

@@ -82,7 +82,7 @@ fn overlay(
 }
 
 pub fn compose(s: &State) -> Screen {
-    let (w, h) = (s.size.0 as usize, s.size.1 as usize);
+    let (w, h) = (s.size.0.max(1) as usize, s.size.1.max(1) as usize);
     let (x0, cols, rows) = s.area();
     let (x0, cols, rows) = (x0 as usize, cols as usize, rows as usize);
     let t = &s.config.theme;
