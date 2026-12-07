@@ -1,10 +1,15 @@
 //! Host names from the user's SSH config, and the one way muster starts `ssh` (FR-17, SR-16, SR-17).
 
+use rustix::fs::{Mode, OFlags};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 const MAX_HOSTS: usize = 500;
 const MAX_DEPTH: usize = 4;
 const MAX_FILE: u64 = 1 << 20;
+const MAX_FILES: usize = 64;
+const MAX_SCAN: usize = 2000;
 const DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
 
 /// A host or `user@host` that is safe to hand to `ssh` as one argument (SR-16).
@@ -64,43 +69,71 @@ fn included(spec: &str, base: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
+        .take(MAX_SCAN)
         .flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| matches(file, n)))
+        .take(MAX_FILES)
         .map(|e| e.path())
         .collect();
     found.sort();
     found
 }
 
-fn collect(path: &Path, base: &Path, depth: usize, out: &mut Vec<String>) {
-    if depth > MAX_DEPTH
-        || std::fs::metadata(path).map_or(true, |m| !m.is_file() || m.len() > MAX_FILE)
-    {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        let (key, rest) = line
-            .split_once(|c: char| c.is_whitespace() || c == '=')
-            .unwrap_or((line, ""));
-        let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
-        if key.eq_ignore_ascii_case("host") {
-            for name in rest.split_whitespace().map(|n| n.trim_matches('"')) {
-                if valid_host(name)
-                    && !name.contains('@')
-                    && !out.iter().any(|h| h == name)
-                    && out.len() < MAX_HOSTS
-                {
-                    out.push(name.to_string());
+/// Reads a config file without trusting it: regular files only, never blocking, bounded size.
+fn read_bounded(path: &Path) -> Option<(String, (u64, u64))> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    let md = file.metadata().ok().filter(|m| m.is_file())?;
+    let mut text = String::new();
+    file.take(MAX_FILE + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= MAX_FILE).then_some((text, (md.dev(), md.ino())))
+}
+
+#[derive(Default)]
+struct Walk {
+    hosts: Vec<String>,
+    seen: Vec<(u64, u64)>,
+}
+
+impl Walk {
+    fn file(&mut self, path: &Path, base: &Path, depth: usize) {
+        if depth > MAX_DEPTH || self.seen.len() >= MAX_FILES || self.hosts.len() >= MAX_HOSTS {
+            return;
+        }
+        let Some((text, identity)) = read_bounded(path) else {
+            return;
+        };
+        // Each file is read once, so an Include loop or a repeated Include costs nothing more.
+        if self.seen.contains(&identity) {
+            return;
+        }
+        self.seen.push(identity);
+        for line in text.lines() {
+            let line = line.trim();
+            let (key, rest) = line
+                .split_once(|c: char| c.is_whitespace() || c == '=')
+                .unwrap_or((line, ""));
+            let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+            if key.eq_ignore_ascii_case("host") {
+                for name in rest.split_whitespace().map(|n| n.trim_matches('"')) {
+                    if valid_host(name)
+                        && !name.contains('@')
+                        && !self.hosts.iter().any(|h| h == name)
+                        && self.hosts.len() < MAX_HOSTS
+                    {
+                        self.hosts.push(name.to_string());
+                    }
                 }
-            }
-        } else if key.eq_ignore_ascii_case("include") {
-            for spec in rest.split_whitespace() {
-                for file in included(spec, base) {
-                    collect(&file, base, depth + 1, out);
+            } else if key.eq_ignore_ascii_case("include") {
+                for spec in rest.split_whitespace().take(MAX_FILES) {
+                    for file in included(spec, base) {
+                        self.file(&file, base, depth + 1);
+                    }
                 }
             }
         }
@@ -109,14 +142,9 @@ fn collect(path: &Path, base: &Path, depth: usize, out: &mut Vec<String>) {
 
 /// Every `Host` name without wildcards in `config` and the files it includes.
 pub fn hosts_in(config: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    collect(
-        config,
-        config.parent().unwrap_or(Path::new("/")),
-        0,
-        &mut out,
-    );
-    out
+    let mut walk = Walk::default();
+    walk.file(config, config.parent().unwrap_or(Path::new("/")), 0);
+    walk.hosts
 }
 
 pub fn hosts() -> Vec<String> {
@@ -202,6 +230,48 @@ mod tests {
             ["web1", "web2", "db", "quoted", "inner"]
         );
         assert!(hosts_in(&d.join("nothing")).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sr_16_hostile_include_files_cannot_hang_or_flood_the_picker() {
+        let d = std::env::temp_dir().join(format!("muster-ssh-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("many")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            d.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/dev/zero", d.join("zero")).unwrap();
+        std::fs::write(d.join("huge"), vec![b'#'; (MAX_FILE + 10) as usize]).unwrap();
+        for i in 0..300 {
+            std::fs::write(d.join(format!("many/{i}.conf")), format!("Host many{i}\n")).unwrap();
+        }
+        let loops = "Include config\n".repeat(5000);
+        std::fs::write(d.join("config"), format!("Host first\n{loops}Include pipe zero huge /dev/zero /proc/self/mem many/*.conf\nHost last\n")).unwrap();
+        let start = std::time::Instant::now();
+        let hosts = hosts_in(&d.join("config"));
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(
+            (
+                hosts.first().map(String::as_str),
+                hosts.last().map(String::as_str)
+            ),
+            (Some("first"), Some("last"))
+        );
+        assert!(
+            hosts.len() <= MAX_FILES + 2 && hosts.iter().filter(|h| *h == "first").count() == 1,
+            "{}",
+            hosts.len()
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -3,8 +3,8 @@
 A terminal multiplexer for running Claude Code, for Linux. See
 `docs/REQUIREMENTS.md` for what it promises and what it does not.
 
-State: milestone M3. Tabs, workspaces, split panes, sidebar, Claude Code status
-marks, config, scrollback and copy mode. No SSH host picker yet.
+State: milestone M4. Tabs, workspaces, split panes, sidebar, Claude Code status
+marks, SSH host picker with reconnect, config, scrollback and copy mode.
 
 ## Build and run
 
@@ -32,7 +32,7 @@ The prefix is `ctrl+b`. `ctrl+b ?` shows this list with your own bindings.
 | `v` / `-` | split right / below | `x` | close pane |
 | `h j k l` | focus pane left, down, up, right | `tab` | next pane |
 | `z` | zoom pane, and back | `r` | resize: `h j k l` move the border |
-| `o` | go to the next session waiting for you | | |
+| `o` | go to the next session waiting for you | `s` | open an SSH host in a new tab |
 
 `ctrl+b ctrl+b` sends a real `ctrl+b` to the program.
 
@@ -61,6 +61,21 @@ starts waiting, the terminal bell rings and the status bar names the tab.
 The marks are advice, not proof: any program can print the sequence that sets
 the mark of its own pane.
 
+## SSH
+
+`ctrl+b s` lists the `Host` names from `~/.ssh/config` (names with wildcards
+are left out). Type to filter, Enter opens a tab that runs the system `ssh`
+as `ssh -- <host>`. muster adds no options and never sees your keys or
+passwords; they go straight to `ssh`.
+
+When `ssh` ends, the pane stays and says so. `r` or Enter reconnects, `x`
+closes it. A new tab or split made from an SSH pane is a local shell.
+
+Hosts can be coloured or marked as production in the config. A production
+host is shown in red with `PROD` in the sidebar, the status bar and on the
+pane itself. Programs on a remote host cannot set your clipboard unless you
+allow it for that host.
+
 ## Config
 
 `~/.config/muster/config.toml`. It must be your own file and not writable by
@@ -85,14 +100,25 @@ dim = 244
 
 [keys]
 new_tab = "c"
+
+[hosts.web1]
+color = 11
+
+[hosts.db-prod]
+production = true
+clipboard = false                       # default; true lets it set the clipboard
 ```
+
+Other top-level keys: `bell = false` silences the waiting bell, and
+`ssh = "/path/to/ssh"` picks the SSH program.
 
 Action names for `[keys]`: `help`, `detach`, `new_tab`, `close_tab`,
 `next_tab`, `prev_tab`, `rename_tab`, `move_tab_left`, `move_tab_right`,
 `toggle_sidebar`, `copy_mode`, `workspace_picker`, `new_workspace`,
 `rename_workspace`, `close_workspace`, `reload_config`, `split_right`,
 `split_down`, `focus_left`, `focus_down`, `focus_up`, `focus_right`,
-`next_pane`, `prev_pane`, `close_pane`, `zoom`, `resize_mode`, `jump_blocked`.
+`next_pane`, `prev_pane`, `close_pane`, `zoom`, `resize_mode`, `jump_blocked`,
+`host_picker`.
 
 The server log is `$XDG_RUNTIME_DIR/muster/server.log`. It never contains pane
 content or keystrokes.
