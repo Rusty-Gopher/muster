@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -19,6 +19,8 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 const MAX_REPLY: usize = 64;
 const MAX_REPLIES_PER_FEED: usize = 4096;
 const MAX_OSC: usize = 4096;
+const MAX_TITLE: usize = 64;
+const MAX_COPY: usize = 100_000;
 const MAX_MARKS: usize = 8;
 const PIECE: usize = 16;
 
@@ -137,6 +139,24 @@ pub struct Pane {
     scrollback: usize,
     kitty: bool,
     pub palette: Palette,
+    pub notes: Notes,
+}
+
+/// Things a pane asked for since the server last looked.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Notes {
+    pub title: Option<String>,
+    /// Text the pane wants on the clipboard (OSC 52 write).
+    pub copy: Option<String>,
+    pub bell: bool,
+}
+
+/// Makes pane-chosen text safe to show (SR-10).
+pub fn clean_label(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TITLE)
+        .collect()
 }
 
 /// A reply is forwarded only if it is a short CSI report made of digits (SR-9).
@@ -189,6 +209,7 @@ impl Pane {
             scrollback,
             kitty: false,
             palette: Palette::default(),
+            notes: Notes::default(),
         }
     }
 
@@ -249,6 +270,24 @@ impl Pane {
         while let Ok(e) = self.events.try_recv() {
             let reply = match e {
                 Event::PtyWrite(s) => s,
+                Event::Title(t) => {
+                    self.notes.title = Some(clean_label(&t));
+                    continue;
+                }
+                Event::ResetTitle => {
+                    self.notes.title = Some(String::new());
+                    continue;
+                }
+                Event::ClipboardStore(_, text) => {
+                    if text.len() <= MAX_COPY {
+                        self.notes.copy = Some(text);
+                    }
+                    continue;
+                }
+                Event::Bell => {
+                    self.notes.bell = true;
+                    continue;
+                }
                 Event::ColorRequest(i, format) => {
                     let Rgb(r, g, b) = if i == NamedColor::Foreground as usize {
                         self.palette.fg
@@ -322,6 +361,72 @@ impl Pane {
         out
     }
 
+    /// Scrolls the view; positive is towards older output.
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn scroll_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// How many lines the view is scrolled back.
+    pub fn offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn history(&self) -> usize {
+        self.term.history_size()
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.term.columns() as u16, self.term.screen_lines() as u16)
+    }
+
+    /// Text of one line; 0 is the top of the live screen, negative is scrollback.
+    pub fn line_text(&self, line: i32) -> Vec<char> {
+        if line < self.term.topmost_line().0 || line > self.term.bottommost_line().0 {
+            return Vec::new();
+        }
+        let row = &self.term.grid()[Line(line)];
+        (0..self.term.columns())
+            .map(|c| &row[Column(c)])
+            .filter(|c| {
+                !c.flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            })
+            .map(|c| if c.c.is_control() { ' ' } else { c.c })
+            .collect()
+    }
+
+    /// True when the line continues on the next one without a line break.
+    pub fn line_wraps(&self, line: i32) -> bool {
+        line >= self.term.topmost_line().0
+            && line <= self.term.bottommost_line().0
+            && self.term.grid()[Line(line)][Column(self.term.columns() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+    }
+
+    /// The pane's mode bits, as in `muster_proto::mode`, without the cursor bit.
+    pub fn modes(&self) -> u32 {
+        let m = *self.term.mode();
+        let table = [
+            (TermMode::APP_CURSOR, mode::APP_CURSOR),
+            (TermMode::APP_KEYPAD, mode::APP_KEYPAD),
+            (TermMode::MOUSE_REPORT_CLICK, mode::MOUSE_CLICK),
+            (TermMode::MOUSE_DRAG, mode::MOUSE_DRAG),
+            (TermMode::MOUSE_MOTION, mode::MOUSE_MOTION),
+            (TermMode::SGR_MOUSE, mode::MOUSE_SGR),
+            (TermMode::FOCUS_IN_OUT, mode::FOCUS),
+            (TermMode::ALT_SCREEN, mode::ALT_SCREEN),
+        ];
+        table
+            .iter()
+            .filter(|(flag, _)| m.contains(*flag))
+            .fold(0, |acc, (_, bit)| acc | bit)
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         let cols = self.term.columns();
         let rows = self.term.screen_lines();
@@ -374,21 +479,7 @@ impl Pane {
             };
         }
         let m = *self.term.mode();
-        let mut modes = 0;
-        for (flag, bit) in [
-            (TermMode::APP_CURSOR, mode::APP_CURSOR),
-            (TermMode::APP_KEYPAD, mode::APP_KEYPAD),
-            (TermMode::MOUSE_REPORT_CLICK, mode::MOUSE_CLICK),
-            (TermMode::MOUSE_DRAG, mode::MOUSE_DRAG),
-            (TermMode::MOUSE_MOTION, mode::MOUSE_MOTION),
-            (TermMode::SGR_MOUSE, mode::MOUSE_SGR),
-            (TermMode::FOCUS_IN_OUT, mode::FOCUS),
-            (TermMode::ALT_SCREEN, mode::ALT_SCREEN),
-        ] {
-            if m.contains(flag) {
-                modes |= bit;
-            }
-        }
+        let mut modes = self.modes();
         let cur = content.cursor;
         let (cx, cy) = (
             cur.point.column.0.min(cols - 1),
@@ -399,7 +490,7 @@ impl Pane {
             CursorShape::Beam => Shape::Beam,
             _ => Shape::Block,
         };
-        if cur.shape != CursorShape::Hidden {
+        if cur.shape != CursorShape::Hidden && offset == 0 {
             modes |= mode::CURSOR_VISIBLE;
         }
         let kitty = if self.kitty {
@@ -530,6 +621,47 @@ mod tests {
         let nested = p.paste(b"x\x1b[20\x1b[201~1~y");
         assert_eq!(nested.windows(6).filter(|w| *w == PASTE_END).count(), 1);
         assert!(nested.ends_with(PASTE_END));
+    }
+
+    #[test]
+    fn sr_10_titles_are_capped_and_cleaned() {
+        let mut p = Pane::new(80, 24, 100);
+        p.feed(format!("\x1b]0;a\u{9b}b\tc{}\x07", "x".repeat(500)).as_bytes());
+        let t = p.notes.title.clone().unwrap();
+        assert_eq!(t.chars().count(), MAX_TITLE);
+        assert!(t.starts_with("abcx") && !t.chars().any(char::is_control));
+        assert_eq!(clean_label("ok\x1b[31m\r\n\x07"), "ok[31m");
+    }
+
+    #[test]
+    fn sr_08_clipboard_write_is_noted_and_capped_read_is_denied() {
+        let mut p = Pane::new(80, 24, 100);
+        assert!(p.feed(b"\x1b]52;c;aGVsbG8=\x07").is_empty());
+        assert_eq!(p.notes.copy.take().as_deref(), Some("hello"));
+        assert!(p.feed(b"\x1b]52;c;?\x07").is_empty());
+        assert_eq!(p.notes.copy, None);
+    }
+
+    #[test]
+    fn fr_06_scrollback_is_capped_and_readable() {
+        let mut p = Pane::new(20, 4, 50);
+        for i in 0..100_000 {
+            p.feed(format!("line{i}\r\n").as_bytes());
+        }
+        assert_eq!(p.history(), 50);
+        assert_eq!(
+            p.line_text(-50).iter().collect::<String>().trim(),
+            "line99947"
+        );
+        assert!(p.line_text(-51).is_empty());
+        p.scroll(10);
+        assert_eq!(p.offset(), 10);
+        assert_eq!(text(&p).lines().next().unwrap(), "line99987");
+        assert_eq!(p.snapshot().modes & mode::CURSOR_VISIBLE, 0);
+        p.scroll(1000);
+        assert_eq!(p.offset(), 50);
+        p.scroll_bottom();
+        assert_eq!(p.offset(), 0);
     }
 
     #[test]

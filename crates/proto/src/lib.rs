@@ -6,11 +6,13 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Protocol version; both sides must match (TR-20).
-pub const VERSION: u32 = 1;
-/// Largest paste the client may send (TR-10).
+pub const VERSION: u32 = 2;
+/// Largest paste the server accepts (TR-10).
 pub const MAX_PASTE: usize = 16 << 20;
 /// Largest message body either side accepts.
-pub const MAX_BODY: usize = MAX_PASTE + (16 << 20);
+pub const MAX_BODY: usize = 32 << 20;
+/// Largest input chunk and largest info text.
+pub const MAX_CHUNK: usize = 1 << 20;
 /// Largest pane width in cells.
 pub const MAX_COLS: u16 = 1000;
 /// Largest pane height in cells.
@@ -124,11 +126,15 @@ pub struct Hello {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMsg {
     Hello(Hello),
+    /// Raw bytes from the outer terminal: keys, pastes and mouse reports.
     Input(Vec<u8>),
-    Paste(Vec<u8>),
-    Resize { cols: u16, rows: u16 },
-    Detach,
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     KillServer,
+    /// Asks for a text listing of workspaces and tabs.
+    List,
 }
 
 /// Server to client.
@@ -142,6 +148,8 @@ pub enum ServerMsg {
     Detached(String),
     /// The last pane closed and the server is gone.
     Exited,
+    /// Answer to `List`.
+    Info(String),
 }
 
 /// Why a message was rejected.
@@ -294,13 +302,12 @@ impl ClientMsg {
                 }
             }),
             ClientMsg::Input(b) => framed(2, |v| put_bytes(v, b)),
-            ClientMsg::Paste(b) => framed(3, |v| put_bytes(v, b)),
             ClientMsg::Resize { cols, rows } => framed(4, |v| {
                 v.extend_from_slice(&cols.to_le_bytes());
                 v.extend_from_slice(&rows.to_le_bytes());
             }),
-            ClientMsg::Detach => framed(5, |_| {}),
             ClientMsg::KillServer => framed(6, |_| {}),
+            ClientMsg::List => framed(7, |_| {}),
         }
     }
 
@@ -346,20 +353,19 @@ impl ClientMsg {
                     env,
                 })
             }
-            2 => ClientMsg::Input(r.bytes()?.to_vec()),
-            3 => {
+            2 => {
                 let b = r.bytes()?;
-                if b.len() > MAX_PASTE {
-                    return Err(Invalid("paste too large"));
+                if b.len() > MAX_CHUNK {
+                    return Err(Invalid("input chunk too large"));
                 }
-                ClientMsg::Paste(b.to_vec())
+                ClientMsg::Input(b.to_vec())
             }
             4 => {
                 let (cols, rows) = r.size()?;
                 ClientMsg::Resize { cols, rows }
             }
-            5 => ClientMsg::Detach,
             6 => ClientMsg::KillServer,
+            7 => ClientMsg::List,
             _ => return Err(Invalid("unknown message")),
         };
         r.end()?;
@@ -398,6 +404,7 @@ impl ServerMsg {
             }),
             ServerMsg::Detached(why) => framed(3, |v| put_bytes(v, why.as_bytes())),
             ServerMsg::Exited => framed(4, |_| {}),
+            ServerMsg::Info(text) => framed(5, |v| put_bytes(v, text.as_bytes())),
         }
     }
 
@@ -468,6 +475,7 @@ impl ServerMsg {
             }
             3 => ServerMsg::Detached(r.string(256)?),
             4 => ServerMsg::Exited,
+            5 => ServerMsg::Info(r.string(MAX_CHUNK)?),
             _ => return Err(Invalid("unknown message")),
         };
         r.end()?;
@@ -497,10 +505,9 @@ mod tests {
         for m in [
             hello,
             ClientMsg::Input(vec![0, 27, 255]),
-            ClientMsg::Paste(b"hi".to_vec()),
             ClientMsg::Resize { cols: 80, rows: 24 },
-            ClientMsg::Detach,
             ClientMsg::KillServer,
+            ClientMsg::List,
         ] {
             assert_eq!(ClientMsg::decode(body(&m.encode())), Ok(m));
         }
@@ -524,6 +531,7 @@ mod tests {
             ServerMsg::Hello { version: 7 },
             ServerMsg::Frame(frame),
             ServerMsg::Detached("bye".into()),
+            ServerMsg::Info("ws\n".into()),
             ServerMsg::Exited,
         ] {
             assert_eq!(ServerMsg::decode(body(&m.encode())), Ok(m));
@@ -552,13 +560,15 @@ mod tests {
         let bad: &[&[u8]] = &[
             &[],
             &[0],
-            &[7],
+            &[8],
             &[99, 1, 2],
             &[2, 255, 255, 255, 255],
             &[4, 0, 0, 24, 0],
             &[4, 80, 0, 0, 0],
             &[4, 255, 255, 24, 0],
-            &[5, 0],
+            &[7, 0],
+            &[3, 0, 0, 0, 0],
+            &[5],
         ];
         for b in bad {
             assert!(ClientMsg::decode(b).is_err(), "{b:?}");
