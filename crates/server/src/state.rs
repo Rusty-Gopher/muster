@@ -12,6 +12,8 @@ use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 
 const MAX_NAME: usize = 64;
@@ -27,6 +29,8 @@ pub struct PaneRt {
     pub input: SyncSender<Vec<u8>>,
     pub title: String,
     pub pid: u32,
+    /// Cleared once the shell has been reaped, after which `pid` may belong to another process.
+    pub alive: Arc<AtomicBool>,
     pub status: Status,
 }
 
@@ -46,11 +50,13 @@ impl PaneRt {
         }
     }
 
-    fn hang_up(&self) {
+    pub fn hang_up(&self) {
         if let Ok(group) = tcgetpgrp(&self.master) {
             let _ = rustix::process::kill_process_group(group, Signal::HUP);
         }
-        if let Some(pid) = Pid::from_raw(self.pid as i32).filter(|_| self.pid > 1) {
+        if let Some(pid) = Pid::from_raw(self.pid as i32)
+            .filter(|_| self.pid > 1 && self.alive.load(Ordering::SeqCst))
+        {
             let _ = rustix::process::kill_process(pid, Signal::HUP);
         }
     }
@@ -1020,6 +1026,7 @@ mod tests {
                 input,
                 title: String::new(),
                 pid: 0,
+                alive: Arc::new(AtomicBool::new(true)),
                 status: Status::Unknown,
             },
             rx,
@@ -1127,6 +1134,23 @@ mod tests {
         s.copy.anchor = Some((-5, 3));
         assert!(s.remove_pane(1));
         assert_eq!((s.ui.clone(), s.copy.anchor), (Ui::Normal, None));
+    }
+
+    #[test]
+    fn tr_13_a_reaped_shell_is_never_signalled_by_its_old_pid() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (mut p, _rx) = pane(1, b"");
+        p.pid = child.id();
+        p.alive.store(false, Ordering::SeqCst);
+        p.hang_up();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none());
+        p.alive.store(true, Ordering::SeqCst);
+        p.hang_up();
+        assert!(!child.wait().unwrap().success());
     }
 
     #[test]

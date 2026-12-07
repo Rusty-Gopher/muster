@@ -111,18 +111,17 @@ impl Clipboard {
                 me.writers.fetch_sub(1, Ordering::SeqCst);
             });
         }
+        // The server's reaper may collect the helper first; a wait error then also means it has ended.
         let deadline = Instant::now() + LIMIT;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
-                Ok(None) if Instant::now() >= deadline => {
-                    eprintln!("muster: clipboard helper timed out");
+        while let Ok(None) = child.try_wait() {
+            if Instant::now() >= deadline {
+                eprintln!("muster: clipboard helper timed out");
+                if let Ok(None) = child.try_wait() {
                     let _ = child.kill();
-                    let _ = child.wait();
-                    break;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                break;
             }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

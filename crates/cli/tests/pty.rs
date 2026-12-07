@@ -911,6 +911,19 @@ fn fr_16_setup_shows_the_diff_and_writes_only_after_yes() {
     assert!(setup(&home, "y\n").contains("already set up"));
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
 
+    let real = home.join("real.json");
+    std::fs::write(&real, "{}\n").unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink(&real, &settings).unwrap();
+    assert_eq!(setup(&home, "y\n"), "");
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "{}\n");
+    assert!(
+        std::fs::symlink_metadata(&settings)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    std::fs::remove_file(&settings).unwrap();
     std::fs::write(&settings, "{ broken").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_muster"))
         .args(["setup", "claude"])

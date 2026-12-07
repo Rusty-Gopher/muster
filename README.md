@@ -3,8 +3,8 @@
 A terminal multiplexer for running Claude Code, for Linux. See
 `docs/REQUIREMENTS.md` for what it promises and what it does not.
 
-State: milestone M2. Tabs, workspaces, sidebar, config, scrollback and copy
-mode. No split panes, agent status or SSH host picker yet.
+State: milestone M3. Tabs, workspaces, split panes, sidebar, Claude Code status
+marks, config, scrollback and copy mode. No SSH host picker yet.
 
 ## Build and run
 
@@ -29,6 +29,10 @@ The prefix is `ctrl+b`. `ctrl+b ?` shows this list with your own bindings.
 | `w` | choose a workspace | `N` | new workspace |
 | `W` | rename workspace | `D` | close workspace |
 | `[` | copy mode | `R` | reload the config |
+| `v` / `-` | split right / below | `x` | close pane |
+| `h j k l` | focus pane left, down, up, right | `tab` | next pane |
+| `z` | zoom pane, and back | `r` | resize: `h j k l` move the border |
+| `o` | go to the next session waiting for you | | |
 
 `ctrl+b ctrl+b` sends a real `ctrl+b` to the program.
 
@@ -38,6 +42,24 @@ ends; `/` searches, `n` and `N` step through matches; `v` starts a selection,
 
 The mouse wheel scrolls back. A click in the sidebar selects a tab. To select
 text with the mouse as before, hold Shift, or set `mouse = false`.
+
+## Claude Code status
+
+```
+muster setup claude
+```
+
+shows the hooks it would add to `~/.claude/settings.json` and a small script
+under `~/.config/muster/`, and writes them only if you answer `y`. The old
+settings are kept as `settings.json.before-muster`. Restart Claude Code after.
+
+Each tab then shows a mark in the sidebar and status bar: `●` working, `!`
+waiting for you, `✓` done. When a session in a tab you are not looking at
+starts waiting, the terminal bell rings and the status bar names the tab.
+`ctrl+b o` takes you there. `muster ls` shows the same states.
+
+The marks are advice, not proof: any program can print the sequence that sets
+the mark of its own pane.
 
 ## Config
 
@@ -68,7 +90,9 @@ new_tab = "c"
 Action names for `[keys]`: `help`, `detach`, `new_tab`, `close_tab`,
 `next_tab`, `prev_tab`, `rename_tab`, `move_tab_left`, `move_tab_right`,
 `toggle_sidebar`, `copy_mode`, `workspace_picker`, `new_workspace`,
-`rename_workspace`, `close_workspace`, `reload_config`.
+`rename_workspace`, `close_workspace`, `reload_config`, `split_right`,
+`split_down`, `focus_left`, `focus_down`, `focus_up`, `focus_right`,
+`next_pane`, `prev_pane`, `close_pane`, `zoom`, `resize_mode`, `jump_blocked`.
 
 The server log is `$XDG_RUNTIME_DIR/muster/server.log`. It never contains pane
 content or keystrokes.

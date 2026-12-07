@@ -78,9 +78,12 @@ impl Parser<'_> {
                         Some(c @ (b'"' | b'\\' | b'/')) => c as char,
                         Some(b'u') => {
                             let mut code = self.hex4()?;
-                            if (0xd800..0xdc00).contains(&code) && self.eat(b"\\u") {
-                                let low = self.hex4()?;
-                                code = 0x10000 + ((code - 0xd800) << 10) + low.wrapping_sub(0xdc00);
+                            if (0xd800..0xdc00).contains(&code) {
+                                let low = if self.eat(b"\\u") { self.hex4()? } else { 0 };
+                                if !(0xdc00..0xe000).contains(&low) {
+                                    return self.fail("bad surrogate pair");
+                                }
+                                code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
                             }
                             match char::from_u32(code) {
                                 Some(c) => c,
@@ -268,6 +271,9 @@ mod tests {
             "{'a':1}",
             "\"\\x\"",
             "\"\\ud800\"",
+            "\"\\ud800\\ue000\"",
+            "\"\\ud800\\u0000\"",
+            "\"\\udc00\"",
             "nul",
             "{\"a\":1} extra",
             "\"line\nbreak\"",

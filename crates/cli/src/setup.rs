@@ -143,6 +143,12 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".claude"));
     let settings_path = claude_dir.join("settings.json");
+    if std::fs::symlink_metadata(&settings_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "{} is a symbolic link; add the hooks to the file it points to",
+            settings_path.display()
+        ));
+    }
     let old = match std::fs::read_to_string(&settings_path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -188,6 +194,12 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
     input.read_line(&mut answer).map_err(|e| e.to_string())?;
     if !matches!(answer.trim(), "y" | "Y" | "yes") {
         return Ok("Nothing was changed.".into());
+    }
+    if std::fs::read_to_string(&settings_path).unwrap_or_default() != old {
+        return Err(format!(
+            "{} changed while you were deciding; nothing was written, run the command again",
+            settings_path.display()
+        ));
     }
     if script_changed {
         save(&script, SCRIPT, 0o700)?;

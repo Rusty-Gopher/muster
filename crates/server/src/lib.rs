@@ -198,6 +198,24 @@ pub fn descends_from(mut pid: u32, ancestor: u32) -> bool {
     true
 }
 
+/// Pane shells by pid, with the flag that says the pid is still theirs.
+static CHILDREN: Mutex<Vec<(u32, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Collects every exited child. As subreaper the server also inherits orphans, so this
+/// is the only place that waits; a reaped pane's flag is cleared before its pid can be reused.
+fn reap() {
+    let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+    while let Ok(Some((pid, _))) = rustix::process::wait(rustix::process::WaitOptions::NOHANG) {
+        let pid = pid.as_raw_nonzero().get() as u32;
+        children.retain(|(p, alive)| {
+            if *p == pid {
+                alive.store(false, Ordering::SeqCst);
+            }
+            *p != pid
+        });
+    }
+}
+
 fn load_config(uid: u32) -> Result<Config, String> {
     match Config::path() {
         Some(p) => Config::load(&p, uid),
@@ -218,9 +236,8 @@ pub fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     std::thread::spawn(|| {
         loop {
-            if rustix::process::wait(rustix::process::WaitOptions::empty()).is_err() {
-                std::thread::sleep(Duration::from_millis(500));
-            }
+            reap();
+            std::thread::sleep(Duration::from_millis(100));
         }
     });
     let own_pid = std::process::id();
@@ -334,12 +351,17 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
     if let Some(dir) = cwd.or(home).filter(|p| p.is_dir()) {
         cmd.current_dir(dir);
     }
-    let mut child = cmd
+    // Held across the spawn so the reaper cannot collect the shell before it is registered.
+    let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
+    let child = cmd
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave))
         .spawn()?;
     let (id, pid) = (sh.next_pane.fetch_add(1, Ordering::SeqCst), child.id());
+    let alive = Arc::new(AtomicBool::new(true));
+    children.push((pid, alive.clone()));
+    drop((children, child));
 
     let (input, rx) = sync_channel::<Vec<u8>>(256);
     let mut writer = File::from(master.try_clone()?);
@@ -367,7 +389,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
             let Some(p) = g.state.pane_mut(id) else { break };
             let Some(reply) = guarded(|| p.term.feed(&buf[..n])) else {
                 eprintln!("muster: pane {id}: parser fault, closing the pane");
-                let _ = child.kill();
+                p.hang_up();
                 break;
             };
             let notes = std::mem::take(&mut p.term.notes);
@@ -390,7 +412,6 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
             }
         }
         drop((reader, replies));
-        let _ = child.wait();
         let mut g = sh.lock();
         let empty = g.state.remove_pane(id);
         g.dirty = true;
@@ -412,6 +433,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         input,
         title: String::new(),
         pid,
+        alive,
         status: Status::Unknown,
     })
 }
