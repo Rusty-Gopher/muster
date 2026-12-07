@@ -865,12 +865,7 @@ fn setup(home: &std::path::Path, answer: &str) -> String {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(answer.as_bytes())
-        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(answer.as_bytes());
     String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
 }
 
@@ -1074,4 +1069,75 @@ fn fr_15_a_hidden_pane_that_prints_shows_an_activity_mark_that_fades() {
         a.pump(Duration::from_millis(100));
     }
     assert_eq!(a.bells, 0);
+}
+
+#[test]
+fn fr_29_fr_25_swap_rename_pane_and_go_to_picker() {
+    let s = server("fr29");
+    let mut a = attach(&s, hello(100, 30));
+    let left = a.value("echo $$");
+    a.prefix("v");
+    a.wait_for("│");
+    let right = a.value("echo $$");
+    assert_eq!(a.value("stty size"), "29 50");
+    a.prefix("H");
+    a.settle();
+    assert_eq!(
+        (a.value("echo $$"), a.value("stty size")),
+        (right.clone(), "29 49".to_string())
+    );
+    a.prefix("l");
+    a.settle();
+    assert_eq!(a.value("echo $$"), left);
+    a.prefix("P");
+    a.keys("logs\r");
+    a.wait_bar("1 logs");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.prefix("N");
+    a.keys("other\r");
+    a.wait_bar("other ");
+    a.prefix("g");
+    a.wait_for("go to:");
+    assert!(
+        a.text().contains("main / 1 logs / logs")
+            && a.text().contains("main / 1 logs / shell")
+            && a.text().contains("other / 1 shell")
+    );
+    a.keys("mlgs");
+    a.settle();
+    assert!(!a.text().contains("other / 1 shell"));
+    a.keys("\r");
+    a.wait_bar("main ");
+    assert_eq!(a.value("echo $$"), left);
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 logs (2 panes) *\n  2 shell\nother\n  1 shell *\n"
+    );
+}
+
+#[test]
+fn fr_08_dragging_a_border_resizes_and_dragging_in_a_pane_copies() {
+    let d = dir("fr08");
+    let s = server_with("fr08", &clip_config(&d, ""));
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("v");
+    a.wait_for("│");
+    assert_eq!(a.value("stty size"), "29 50");
+    a.keys("\x1b[<0;50;10M\x1b[<32;40;10M\x1b[<32;31;12M\x1b[<0;31;12m");
+    a.settle();
+    assert_eq!(a.value("stty size"), "29 69");
+    a.keys("clear; echo pick-this-text\r");
+    a.wait_for("pick-this-text\n");
+    let row = a
+        .screen
+        .iter()
+        .position(|l| l.ends_with("pick-this-text") && !l.contains("echo"))
+        .unwrap()
+        + 1;
+    a.keys(&format!(
+        "\x1b[<0;32;{row}M\x1b[<32;40;{row}M\x1b[<0;40;{row}m"
+    ));
+    assert_eq!(wait_file(&d.join("clip")), "pick-this");
+    std::fs::remove_dir_all(&d).unwrap();
 }

@@ -41,6 +41,7 @@ pub struct PaneRt {
     /// Printed something recently while not shown (FR-15).
     pub active: bool,
     pub last_output: Instant,
+    pub name: Option<String>,
 }
 
 /// What a new pane runs.
@@ -139,6 +140,7 @@ impl Tab {
     pub fn label(&self) -> String {
         match (&self.name, self.pane(self.focus)) {
             (Some(n), _) => n.clone(),
+            (None, Some(PaneRt { name: Some(n), .. })) => n.clone(),
             (None, Some(PaneRt { host: Some(h), .. })) => h.clone(),
             (None, Some(p)) if !p.title.is_empty() => short_title(&p.title),
             _ => "shell".into(),
@@ -209,6 +211,16 @@ impl Tab {
     }
 }
 
+/// True when the letters of `needle` appear in `hay` in order, ignoring case.
+pub fn fuzzy(needle: &str, hay: &str) -> bool {
+    let mut hay = hay.chars().flat_map(char::to_lowercase);
+    needle
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .all(|n| hay.any(|h| h == n))
+}
+
 pub struct Workspace {
     pub name: String,
     pub tabs: Vec<Tab>,
@@ -221,6 +233,7 @@ pub enum Prompt {
     RenameWorkspace,
     NewWorkspace,
     Search,
+    RenamePane,
 }
 
 impl Prompt {
@@ -230,6 +243,7 @@ impl Prompt {
             Prompt::RenameWorkspace => "rename workspace",
             Prompt::NewWorkspace => "new workspace",
             Prompt::Search => "search",
+            Prompt::RenamePane => "rename pane",
         }
     }
 }
@@ -247,6 +261,18 @@ pub enum Ui {
         filter: String,
         sel: usize,
     },
+    Goto {
+        filter: String,
+        sel: usize,
+    },
+}
+
+/// What the pointer is dragging.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Drag {
+    Border(Vec<bool>),
+    /// A text selection that started at this line and column of the focused pane.
+    Select((i32, usize)),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -255,6 +281,7 @@ pub enum Effect {
     Stop,
     Reload,
     Copy(String),
+    EditScrollback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +313,9 @@ pub struct State {
     pub palette: Palette,
     pub env: Vec<(String, String)>,
     pub copy: Copy,
+    pub drag: Option<Drag>,
+    /// A mouse selection is being drawn.
+    pub selecting: bool,
 }
 
 impl State {
@@ -303,6 +333,8 @@ impl State {
             palette: Palette::default(),
             env: Vec::new(),
             copy: Copy::default(),
+            drag: None,
+            selecting: false,
         }
     }
 
@@ -681,7 +713,7 @@ impl State {
                 Token::PasteTooLarge => {
                     self.message = Some("a paste larger than 16 MB was refused".into())
                 }
-                Token::Mouse(m) => self.mouse(m),
+                Token::Mouse(m) => self.mouse(m, &mut fx),
             }
         }
         fx
@@ -719,6 +751,35 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::Goto {
+                mut filter,
+                mut sel,
+            } => {
+                let shown = self.goto_entries(&filter);
+                match key {
+                    Key::Esc | Key::Ctrl('c') => return,
+                    Key::Enter => {
+                        if let Some((_, (wi, ti, id))) = shown.get(sel) {
+                            self.go(*wi, *ti, *id);
+                        }
+                        return;
+                    }
+                    Key::Up | Key::Ctrl('p') => sel = sel.saturating_sub(1),
+                    Key::Down | Key::Ctrl('n') => {
+                        sel = (sel + 1).min(shown.len().saturating_sub(1))
+                    }
+                    Key::Backspace => {
+                        filter.pop();
+                        sel = 0;
+                    }
+                    Key::Char(c) if filter.chars().count() < MAX_NAME => {
+                        filter.push(c);
+                        sel = 0;
+                    }
+                    _ => {}
+                }
+                self.ui = Ui::Goto { filter, sel };
+            }
             Ui::Hosts {
                 all,
                 mut filter,
@@ -836,6 +897,11 @@ impl State {
                     t.name = (!name.is_empty()).then_some(name);
                 }
             }
+            Prompt::RenamePane => {
+                if let Some(p) = self.focused_mut() {
+                    p.name = (!name.is_empty()).then_some(name);
+                }
+            }
             Prompt::RenameWorkspace => {
                 if let Some(w) = self
                     .workspaces
@@ -898,6 +964,48 @@ impl State {
             }
             Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
         }
+    }
+
+    /// Every pane as a line for the go-to picker, narrowed by a fuzzy filter (FR-25).
+    pub fn goto_entries(&self, filter: &str) -> Vec<(String, (usize, usize, u64))> {
+        let mut out = Vec::new();
+        for (wi, w) in self.workspaces.iter().enumerate() {
+            for (ti, t) in w.tabs.iter().enumerate() {
+                for p in &t.panes {
+                    let pane = match (&p.name, &p.host) {
+                        (Some(n), _) => n.clone(),
+                        (None, Some(h)) => h.clone(),
+                        (None, None) if p.title.is_empty() => "shell".into(),
+                        (None, None) => short_title(&p.title),
+                    };
+                    let line = if t.panes.len() > 1 {
+                        format!("{} / {} {} / {pane}", w.name, ti + 1, t.label())
+                    } else {
+                        format!("{} / {} {}", w.name, ti + 1, t.label())
+                    };
+                    if fuzzy(filter, &line) {
+                        out.push((line, (wi, ti, p.id)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn go(&mut self, wi: usize, ti: usize, id: u64) {
+        let Some(t) = self
+            .workspaces
+            .get_mut(wi)
+            .and_then(|w| w.tabs.get_mut(ti))
+            .filter(|t| t.pane(id).is_some())
+        else {
+            return;
+        };
+        t.zoom = t.zoom && t.focus == id;
+        t.focus = id;
+        self.ws = wi;
+        self.workspaces[wi].active = ti;
+        self.relayout();
     }
 
     fn jump_blocked(&mut self) {
@@ -1057,6 +1165,35 @@ impl State {
                 }
             }
             Action::JumpBlocked => self.jump_blocked(),
+            Action::Goto => {
+                self.ui = Ui::Goto {
+                    filter: String::new(),
+                    sel: 0,
+                }
+            }
+            Action::RenamePane => {
+                let now = self
+                    .focused()
+                    .and_then(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.ui = Ui::Prompt(Prompt::RenamePane, now);
+            }
+            Action::SwapLeft | Action::SwapRight | Action::SwapUp | Action::SwapDown => {
+                let dir = match action {
+                    Action::SwapLeft => Dir::Left,
+                    Action::SwapRight => Dir::Right,
+                    Action::SwapUp => Dir::Up,
+                    _ => Dir::Down,
+                };
+                let t = &mut self.workspaces[wi].tabs[active];
+                if let Some(other) =
+                    layout::neighbor(&t.place(area).0, t.focus, dir).filter(|_| !t.zoom)
+                {
+                    t.tree.swap(t.focus, other);
+                }
+                self.relayout();
+            }
+            Action::EditScrollback => fx.push(Effect::EditScrollback),
             Action::HostPicker => {
                 let all = crate::ssh::hosts();
                 if all.is_empty() {
@@ -1075,7 +1212,7 @@ impl State {
         }
     }
 
-    fn mouse(&mut self, m: Mouse) {
+    fn mouse(&mut self, m: Mouse, fx: &mut Vec<Effect>) {
         if self.ui == Ui::Copy && m.button & 64 != 0 {
             let key = if m.button & 1 == 0 {
                 Key::Up
@@ -1107,7 +1244,61 @@ impl State {
             }
             return;
         }
+        let (press, moving) = (
+            !m.release && m.button & !3 == 0,
+            m.button & 32 != 0 && m.button & 64 == 0,
+        );
+        if m.release {
+            match self.drag.take() {
+                Some(Drag::Border(_)) => return,
+                Some(Drag::Select(_)) if self.selecting => {
+                    self.selecting = false;
+                    let copy = std::mem::take(&mut self.copy);
+                    if let (Some((a, b)), Some(p)) = (copy.selection(), self.focused()) {
+                        let text = crate::copy::text(&p.term, a, b);
+                        self.message = Some(format!("copied {} characters", text.chars().count()));
+                        fx.push(Effect::Copy(text));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if moving {
+            match self.drag.clone() {
+                Some(Drag::Border(path)) => {
+                    if let Some(t) = self.tab_mut() {
+                        t.tree.set_border(area, &path, m.x, m.y);
+                    }
+                    self.relayout();
+                    return;
+                }
+                Some(Drag::Select(start)) => {
+                    if let (Some(r), Some(p)) = (self.focus_rect(), self.focused()) {
+                        let line =
+                            (m.y.clamp(r.y, r.y + r.h - 1) - r.y) as i32 - p.term.offset() as i32;
+                        let col = (m.x.clamp(r.x, r.x + r.w - 1) - r.x) as usize;
+                        self.copy = Copy {
+                            line,
+                            col,
+                            anchor: Some(start),
+                            query: String::new(),
+                        };
+                        self.selecting = true;
+                    }
+                    return;
+                }
+                None => {}
+            }
+        }
         let Some(t) = self.tab_mut() else { return };
+        if press && !t.zoom {
+            let mut path = Vec::new();
+            if t.tree.find_border(area, m.x, m.y, &mut path) {
+                self.drag = Some(Drag::Border(path));
+                return;
+            }
+        }
         let Some((id, r)) = t
             .place(area)
             .0
@@ -1126,6 +1317,14 @@ impl State {
         let Some(p) = t.pane_mut(id) else { return };
         let modes = p.term.modes();
         let wants = modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0;
+        if !wants && press && m.button == 0 {
+            let start = (
+                (m.y - r.y) as i32 - p.term.offset() as i32,
+                (m.x - r.x) as usize,
+            );
+            self.drag = Some(Drag::Select(start));
+            return;
+        }
         if !wants {
             if m.button & 64 != 0 {
                 let up = m.button & 1 == 0;
@@ -1213,6 +1412,7 @@ mod tests {
                 dead: false,
                 active: false,
                 last_output: Instant::now(),
+                name: None,
             },
             rx,
         )
@@ -1336,6 +1536,45 @@ mod tests {
         p.alive.store(true, Ordering::SeqCst);
         p.hang_up();
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn fr_25_fuzzy_matches_letters_in_order() {
+        assert!(
+            fuzzy("", "anything")
+                && fuzzy("mst", "main / 1 muster")
+                && fuzzy("M 1", "main / 1 x")
+                && fuzzy("日", "日本")
+        );
+        assert!(!fuzzy("tsm", "muster") && !fuzzy("mm", "m") && !fuzzy("x", ""));
+    }
+
+    #[test]
+    fn fr_08_dragging_selects_text_and_copies_on_release() {
+        let (mut s, rx) = state(b"hello world\r\nsecond line");
+        let none =
+            &mut |_: &State, _: Launch| -> io::Result<PaneRt> { Err(io::Error::other("no")) };
+        let m = |button, x, y, release| {
+            Token::Mouse(Mouse {
+                button,
+                x,
+                y,
+                release,
+            })
+        };
+        assert!(s.on_tokens(vec![m(0, 30, 0, false)], none).is_empty());
+        assert!(s.on_tokens(vec![m(32, 28, 1, false)], none).is_empty());
+        assert!(s.selecting && s.copy.selection() == Some(((0, 6), (1, 4))));
+        assert_eq!(
+            s.on_tokens(vec![m(0, 28, 1, true)], none),
+            vec![Effect::Copy("world\nsecon".into())]
+        );
+        assert!(!s.selecting && s.drag.is_none() && s.copy.anchor.is_none());
+        assert!(
+            s.on_tokens(vec![m(0, 30, 0, false), m(0, 30, 0, true)], none)
+                .is_empty()
+        );
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

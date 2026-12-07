@@ -469,6 +469,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
         dead: false,
         active: false,
         last_output: Instant::now(),
+        name: None,
     })
 }
 
@@ -636,6 +637,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     g.full = true;
                 }
                 Effect::Copy(text) => send_to_clipboard(sh, text),
+                Effect::EditScrollback => {}
             }
         }
         sh.wake.notify_all();

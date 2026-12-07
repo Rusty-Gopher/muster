@@ -37,6 +37,13 @@ pub enum Action {
     PrevPane,
     JumpBlocked,
     HostPicker,
+    SwapLeft,
+    SwapDown,
+    SwapUp,
+    SwapRight,
+    RenamePane,
+    Goto,
+    EditScrollback,
 }
 
 /// Action, config name, default key, help text.
@@ -144,6 +151,38 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
         "host_picker",
         "s",
         "open an SSH host in a new tab",
+    ),
+    (
+        Action::SwapLeft,
+        "swap_left",
+        "H",
+        "swap with the pane to the left",
+    ),
+    (
+        Action::SwapDown,
+        "swap_down",
+        "J",
+        "swap with the pane below",
+    ),
+    (Action::SwapUp, "swap_up", "K", "swap with the pane above"),
+    (
+        Action::SwapRight,
+        "swap_right",
+        "L",
+        "swap with the pane to the right",
+    ),
+    (Action::RenamePane, "rename_pane", "P", "rename pane"),
+    (
+        Action::Goto,
+        "goto",
+        "g",
+        "go to any workspace, tab or pane",
+    ),
+    (
+        Action::EditScrollback,
+        "edit_scrollback",
+        "e",
+        "open the scrollback in your editor",
     ),
 ];
 
@@ -424,6 +463,13 @@ mod tests {
             ('r', Action::ResizeMode),
             ('o', Action::JumpBlocked),
             ('s', Action::HostPicker),
+            ('H', Action::SwapLeft),
+            ('J', Action::SwapDown),
+            ('K', Action::SwapUp),
+            ('L', Action::SwapRight),
+            ('P', Action::RenamePane),
+            ('g', Action::Goto),
+            ('e', Action::EditScrollback),
         ];
         for (k, a) in expect {
             assert_eq!(c.action(Key::Char(k)), Some(a), "{k}");

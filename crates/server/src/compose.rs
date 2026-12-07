@@ -112,11 +112,13 @@ pub fn compose(s: &State) -> Screen {
         kitty: 0,
     };
     let mouse = if s.config.mouse {
-        mode::MOUSE_CLICK | mode::MOUSE_SGR
+        mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_SGR
     } else {
         0
     };
-    let copying = s.ui == Ui::Copy || matches!(s.ui, Ui::Prompt(crate::state::Prompt::Search, _));
+    let copying = s.selecting
+        || s.ui == Ui::Copy
+        || matches!(s.ui, Ui::Prompt(crate::state::Prompt::Search, _));
 
     if let Some(tab) = s.tab() {
         let (panes, borders) = tab.place(area);
@@ -409,6 +411,24 @@ pub fn compose(s: &State) -> Screen {
                 })
                 .collect();
             overlay(&mut lines, x0, cols, rows, "workspaces", &body, s);
+        }
+        Ui::Goto { filter, sel } => {
+            let body: Vec<(String, bool)> = s
+                .goto_entries(filter)
+                .into_iter()
+                .take(rows.saturating_sub(4).max(1))
+                .enumerate()
+                .map(|(i, (line, _))| (line, i == *sel))
+                .collect();
+            overlay(
+                &mut lines,
+                x0,
+                cols,
+                rows,
+                &format!("go to: {filter}"),
+                &body,
+                s,
+            );
         }
         Ui::Hosts { all, filter, sel } => {
             let body: Vec<(String, bool)> = all

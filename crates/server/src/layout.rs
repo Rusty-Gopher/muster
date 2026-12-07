@@ -59,6 +59,37 @@ fn halves(total: u16, ratio: u16) -> (u16, u16) {
     (a, total - 1 - a)
 }
 
+/// The two halves of a split and the border between them.
+fn parts(r: Rect, side_by_side: bool, ratio: u16) -> (Rect, Rect, Border) {
+    if side_by_side {
+        let (wa, wb) = halves(r.w, ratio);
+        let bx = (r.x + wa + 1).min(r.x + r.w.saturating_sub(1));
+        (
+            Rect { w: wa, ..r },
+            Rect { x: bx, w: wb, ..r },
+            Border {
+                x: r.x + wa.min(r.w.saturating_sub(1)),
+                y: r.y,
+                len: r.h,
+                upright: true,
+            },
+        )
+    } else {
+        let (ha, hb) = halves(r.h, ratio);
+        let by = (r.y + ha + 1).min(r.y + r.h.saturating_sub(1));
+        (
+            Rect { h: ha, ..r },
+            Rect { y: by, h: hb, ..r },
+            Border {
+                x: r.x,
+                y: r.y + ha.min(r.h.saturating_sub(1)),
+                len: r.w,
+                upright: false,
+            },
+        )
+    }
+}
+
 impl Node {
     pub fn contains(&self, id: u64) -> bool {
         match self {
@@ -71,40 +102,88 @@ impl Node {
         match self {
             Node::Leaf(id) => panes.push((*id, r)),
             Node::Split {
-                side_by_side: true,
+                side_by_side,
                 ratio,
                 a,
                 b,
             } => {
-                let (wa, wb) = halves(r.w, *ratio);
-                let bx = (r.x + wa + 1).min(r.x + r.w.saturating_sub(1));
-                a.place(Rect { w: wa, ..r }, panes, borders);
-                borders.push(Border {
-                    x: r.x + wa.min(r.w.saturating_sub(1)),
-                    y: r.y,
-                    len: r.h,
-                    upright: true,
-                });
-                b.place(Rect { x: bx, w: wb, ..r }, panes, borders);
-            }
-            Node::Split {
-                side_by_side: false,
-                ratio,
-                a,
-                b,
-            } => {
-                let (ha, hb) = halves(r.h, *ratio);
-                let by = (r.y + ha + 1).min(r.y + r.h.saturating_sub(1));
-                a.place(Rect { h: ha, ..r }, panes, borders);
-                borders.push(Border {
-                    x: r.x,
-                    y: r.y + ha.min(r.h.saturating_sub(1)),
-                    len: r.w,
-                    upright: false,
-                });
-                b.place(Rect { y: by, h: hb, ..r }, panes, borders);
+                let (ra, rb, border) = parts(r, *side_by_side, *ratio);
+                a.place(ra, panes, borders);
+                borders.push(border);
+                b.place(rb, panes, borders);
             }
         }
+    }
+
+    /// Finds the split whose border is at a cell; `path` then leads to it from the root.
+    pub fn find_border(&self, r: Rect, x: u16, y: u16, path: &mut Vec<bool>) -> bool {
+        let Node::Split {
+            side_by_side,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return false;
+        };
+        let (ra, rb, border) = parts(r, *side_by_side, *ratio);
+        let on = if border.upright {
+            x == border.x && y >= border.y && y < border.y + border.len
+        } else {
+            y == border.y && x >= border.x && x < border.x + border.len
+        };
+        if on {
+            return true;
+        }
+        for (side, child, rect) in [(false, a, ra), (true, b, rb)] {
+            path.push(side);
+            if child.find_border(rect, x, y, path) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+
+    /// Moves the border of the split at `path` to follow the pointer.
+    pub fn set_border(&mut self, r: Rect, path: &[bool], x: u16, y: u16) {
+        let Node::Split {
+            side_by_side,
+            ratio,
+            a,
+            b,
+        } = self
+        else {
+            return;
+        };
+        match path.split_first() {
+            None => {
+                let (total, at) = if *side_by_side {
+                    (r.w, x.saturating_sub(r.x))
+                } else {
+                    (r.h, y.saturating_sub(r.y))
+                };
+                if total >= 3 {
+                    let span = total as u32 - 1;
+                    *ratio = ((at as u32 * 1000).div_ceil(span) as u16).clamp(MIN_RATIO, MAX_RATIO);
+                }
+            }
+            Some((side, rest)) => {
+                let (ra, rb, _) = parts(r, *side_by_side, *ratio);
+                if *side {
+                    b.set_border(rb, rest, x, y)
+                } else {
+                    a.set_border(ra, rest, x, y)
+                }
+            }
+        }
+    }
+
+    /// Exchanges the places of two panes.
+    pub fn swap(&mut self, a: u64, b: u64) {
+        self.replace(a, u64::MAX);
+        self.replace(b, a);
+        self.replace(u64::MAX, b);
     }
 
     /// Renames a leaf; used when a pane is restarted in place.
@@ -364,6 +443,46 @@ mod tests {
                 .iter()
                 .all(|(_, r)| r.w >= 1 && r.h >= 1)
         );
+    }
+
+    #[test]
+    fn fr_08_a_border_can_be_found_and_dragged() {
+        let mut n = tree();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 81,
+            h: 25,
+        };
+        let mut path = Vec::new();
+        assert!(n.find_border(area, 40, 7, &mut path) && path.is_empty());
+        n.set_border(area, &path, 60, 7);
+        assert_eq!(place(&n, 81, 25).0[0].1.w, 60);
+        let mut path = Vec::new();
+        assert!(n.find_border(area, 70, 12, &mut path));
+        assert_eq!(path, vec![true]);
+        n.set_border(area, &path, 70, 5);
+        let (p, _) = place(&n, 81, 25);
+        assert_eq!((p[1].1.h, p[2].1.y), (5, 6));
+        n.set_border(area, &path, 70, 500);
+        assert!(place(&n, 81, 25).0.iter().all(|(_, r)| r.h >= 1));
+        for (x, y) in [(10, 10), (61, 3), (80, 24), (200, 200)] {
+            assert!(!n.find_border(area, x, y, &mut Vec::new()), "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn fr_29_swap_exchanges_two_panes() {
+        let mut n = tree();
+        n.swap(1, 3);
+        let (p, _) = place(&n, 81, 25);
+        assert_eq!(
+            p.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![3, 2, 1]
+        );
+        n.swap(2, 2);
+        n.swap(2, 9);
+        assert!(n.contains(9) && !n.contains(2));
     }
 
     #[test]
