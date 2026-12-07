@@ -79,6 +79,8 @@ struct Client {
     rx: Receiver<ServerMsg>,
     screen: Vec<String>,
     ended: Option<ServerMsg>,
+    bells: usize,
+    asked: usize,
 }
 
 fn hello(cols: u16, rows: u16) -> Hello {
@@ -114,6 +116,8 @@ fn attach(s: &Server, h: Hello) -> Client {
         rx,
         screen: Vec::new(),
         ended: None,
+        bells: 0,
+        asked: 0,
     }
 }
 
@@ -157,6 +161,7 @@ impl Client {
     fn pump(&mut self, wait: Duration) -> bool {
         match self.rx.recv_timeout(wait) {
             Ok(ServerMsg::Frame(f)) => {
+                self.bells += f.bell as usize;
                 self.screen.resize(f.rows as usize, String::new());
                 for (y, cells) in f.lines {
                     self.screen[y as usize] = cells
@@ -200,7 +205,8 @@ impl Client {
     }
 
     fn value(&mut self, command: &str) -> String {
-        let tag = format!("V{}", self.text().len());
+        self.asked += 1;
+        let tag = format!("V{}q", self.asked);
         self.keys(&format!("echo \"<\"\"{tag}:$({command})>\"\r"));
         let open = format!("<{tag}:");
         let start = Instant::now();
@@ -735,4 +741,116 @@ fn fr_07_a_hung_clipboard_helper_does_not_freeze_the_interface() {
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn fr_05_split_focus_zoom_resize_close() {
+    let s = server("fr05");
+    let mut a = attach(&s, hello(100, 30));
+    let left = a.value("echo $$");
+    assert_eq!(a.value("stty size"), "29 100");
+    a.prefix("v");
+    a.wait_for("│");
+    let right = a.value("echo $$");
+    assert_ne!(left, right);
+    assert_eq!(a.value("stty size"), "29 50");
+    a.prefix("h");
+    a.settle();
+    assert_eq!(
+        (a.value("echo $$"), a.value("stty size")),
+        (left.clone(), "29 49".to_string())
+    );
+    a.prefix("-");
+    a.wait_for("─");
+    let below = a.value("echo $$");
+    assert_eq!(a.value("stty size"), "14 49");
+    assert_eq!(list(&s), "main (current)\n  1 shell (3 panes) *\n");
+    a.prefix("z");
+    a.settle();
+    assert_eq!(a.value("stty size"), "29 100");
+    assert!(!a.text().contains('│'));
+    a.prefix("z");
+    a.settle();
+    assert_eq!(a.value("stty size"), "14 49");
+    a.prefix("r");
+    a.wait_bar("resize:");
+    a.keys("lljq");
+    a.settle();
+    assert_eq!(a.value("stty size"), "13 59");
+    a.prefix("k");
+    a.settle();
+    assert_eq!(a.value("echo $$"), left);
+    a.prefix("l");
+    a.settle();
+    assert_eq!(a.value("echo $$"), right);
+    a.prefix("\t");
+    a.settle();
+    assert_eq!(a.value("echo $$"), below);
+    a.prefix("x");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell (2 panes) *\n");
+    a.keys("exit\r");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
+    assert_eq!(
+        (a.value("echo $$"), a.value("stty size")),
+        (left, "29 100".to_string())
+    );
+}
+
+#[test]
+fn sr_03_a_process_inside_a_pane_cannot_reach_the_socket() {
+    let s = server("sr03");
+    let mut a = attach(&s, hello(100, 30));
+    let bin = env!("CARGO_BIN_EXE_muster");
+    let out = s.dir.join("out");
+    a.keys(&format!("env -u MUSTER {bin} ls > {0}1 2>&1; (setsid env -u MUSTER {bin} ls > {0}2 2>&1 &); (setsid env -u MUSTER {bin} kill-server > {0}3 2>&1 &); sleep 1; echo fin$((1+1))\r", out.display()));
+    a.wait_for("fin2");
+    for n in 1..=2 {
+        let text = std::fs::read_to_string(format!("{}{n}", out.display())).unwrap();
+        assert!(
+            text.contains("did not answer") && !text.contains("main"),
+            "{n}: {text}"
+        );
+    }
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
+    assert_eq!(a.value("echo alive"), "alive");
+}
+
+#[test]
+fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
+    let s = server_with("fr10", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.keys("printf '\\033]7717;state=working\\007'\r");
+    a.wait_bar("●2");
+    assert!(a.screen[2].starts_with(" ●2 "), "{:?}", a.screen[2]);
+    assert_eq!(a.bells, 0);
+    a.keys("clear; (sleep 1; printf '\\033]7717;state=blocked\\007SECRET-OUTPUT') &\r");
+    a.prefix("1");
+    a.wait_bar("waiting for you: shell");
+    assert_eq!(a.bells, 1);
+    assert!(!a.bar().contains("SECRET") && !a.text().contains("SECRET-OUTPUT"));
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 shell *\n  2 shell [blocked]\n"
+    );
+    a.prefix("o");
+    a.wait_for("SECRET-OUTPUT");
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 shell\n  2 shell [blocked] *\n"
+    );
+    a.prefix("o");
+    a.settle();
+    a.keys("printf '\\033]7717;state=done\\007'\r");
+    a.wait_bar("✓2");
+    a.keys("printf '\\033]7717;state=root\\007\\033]7717;state=blocked;x\\007'\r");
+    a.settle();
+    assert_eq!(list(&s), "main (current)\n  1 shell\n  2 shell *\n");
+    a.prefix("1");
+    a.prefix("o");
+    a.wait_bar("no session is waiting");
+    assert_eq!(a.bells, 1);
 }

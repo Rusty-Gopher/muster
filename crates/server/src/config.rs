@@ -24,6 +24,18 @@ pub enum Action {
     RenameWorkspace,
     CloseWorkspace,
     ReloadConfig,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    Zoom,
+    ResizeMode,
+    FocusLeft,
+    FocusDown,
+    FocusUp,
+    FocusRight,
+    NextPane,
+    PrevPane,
+    JumpBlocked,
 }
 
 /// Action, config name, default key, help text.
@@ -78,6 +90,53 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
         "reload_config",
         "R",
         "reload the config file",
+    ),
+    (
+        Action::SplitRight,
+        "split_right",
+        "v",
+        "split: new pane to the right",
+    ),
+    (
+        Action::SplitDown,
+        "split_down",
+        "-",
+        "split: new pane below",
+    ),
+    (
+        Action::FocusLeft,
+        "focus_left",
+        "h",
+        "focus the pane to the left",
+    ),
+    (Action::FocusDown, "focus_down", "j", "focus the pane below"),
+    (Action::FocusUp, "focus_up", "k", "focus the pane above"),
+    (
+        Action::FocusRight,
+        "focus_right",
+        "l",
+        "focus the pane to the right",
+    ),
+    (Action::NextPane, "next_pane", "tab", "next pane"),
+    (Action::PrevPane, "prev_pane", "shift+tab", "previous pane"),
+    (Action::ClosePane, "close_pane", "x", "close pane"),
+    (
+        Action::Zoom,
+        "zoom",
+        "z",
+        "zoom the pane to the whole tab, and back",
+    ),
+    (
+        Action::ResizeMode,
+        "resize_mode",
+        "r",
+        "resize with h j k l, any other key ends",
+    ),
+    (
+        Action::JumpBlocked,
+        "jump_blocked",
+        "o",
+        "go to the next session waiting for you",
     ),
 ];
 
@@ -296,6 +355,16 @@ mod tests {
             ('W', Action::RenameWorkspace),
             ('D', Action::CloseWorkspace),
             ('R', Action::ReloadConfig),
+            ('v', Action::SplitRight),
+            ('-', Action::SplitDown),
+            ('h', Action::FocusLeft),
+            ('j', Action::FocusDown),
+            ('k', Action::FocusUp),
+            ('l', Action::FocusRight),
+            ('x', Action::ClosePane),
+            ('z', Action::Zoom),
+            ('r', Action::ResizeMode),
+            ('o', Action::JumpBlocked),
         ];
         for (k, a) in expect {
             assert_eq!(c.action(Key::Char(k)), Some(a), "{k}");

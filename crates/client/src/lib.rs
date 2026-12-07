@@ -264,6 +264,9 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
             ServerMsg::Frame(f) => {
                 buf.clear();
                 renderer.draw(&f, size().unwrap_or((f.cols, f.rows)), &mut buf);
+                if f.bell {
+                    buf.push(0x07);
+                }
                 let mut out = std::io::stdout().lock();
                 out.write_all(&buf)
                     .and_then(|_| out.flush())

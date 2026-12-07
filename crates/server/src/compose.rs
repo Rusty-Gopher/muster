@@ -2,6 +2,7 @@
 
 use crate::state::{SideRow, State, Ui};
 use muster_proto::{Cell, Color, Shape, attr, mode};
+use muster_term::Status;
 
 pub struct Screen {
     pub lines: Vec<Vec<Cell>>,
@@ -81,10 +82,19 @@ fn overlay(
     }
 }
 
+fn mark(status: Status) -> Option<(char, Color)> {
+    match status {
+        Status::Unknown => None,
+        Status::Working => Some(('●', Color::Indexed(11))),
+        Status::Blocked => Some(('!', Color::Indexed(9))),
+        Status::Done => Some(('✓', Color::Indexed(10))),
+    }
+}
+
 pub fn compose(s: &State) -> Screen {
     let (w, h) = (s.size.0.max(1) as usize, s.size.1.max(1) as usize);
-    let (x0, cols, rows) = s.area();
-    let (x0, cols, rows) = (x0 as usize, cols as usize, rows as usize);
+    let area = s.area();
+    let (x0, cols, rows) = (area.x as usize, area.w as usize, area.h as usize);
     let t = &s.config.theme;
     let mut lines = vec![vec![Cell::default(); w]; h];
     let mut screen = Screen {
@@ -99,50 +109,99 @@ pub fn compose(s: &State) -> Screen {
     } else {
         0
     };
-
-    if let Some(p) = s.focused() {
-        let snap = p.term.snapshot();
-        for (y, row) in snap.lines.iter().enumerate().take(rows) {
-            for (x, cell) in row.iter().enumerate().take(cols) {
-                lines[y][x0 + x] = *cell;
-            }
-        }
-        if s.ui == Ui::Normal {
-            screen.cursor = (
-                (x0 + snap.cursor.0 as usize).min(w - 1) as u16,
-                snap.cursor.1.min(rows as u16 - 1),
-            );
-            screen.shape = snap.shape;
-            screen.kitty = snap.kitty;
-            screen.modes = snap.modes;
-            if snap.modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0 {
-                screen.modes |= mode::MOUSE_SGR;
-            }
-        }
-        if p.term.offset() > 0 {
-            let note = format!(" -{} ", p.term.offset());
-            let at = (x0 + cols).saturating_sub(note.len());
-            put(&mut lines[0], at, &note, t.bar_fg, t.accent, 0);
-        }
-    }
-    screen.modes |= mouse;
     let copying = s.ui == Ui::Copy || matches!(s.ui, Ui::Prompt(crate::state::Prompt::Search, _));
-    if let Some(p) = s.focused().filter(|_| copying) {
-        let offset = p.term.offset() as i32;
-        if let Some((a, b)) = s.copy.selection() {
-            for (y, line) in lines.iter_mut().enumerate().take(rows) {
-                let l = y as i32 - offset;
-                for (x, cell) in line.iter_mut().skip(x0).take(cols).enumerate() {
-                    if (l, x) >= a && (l, x) <= b {
-                        cell.attrs ^= attr::REVERSE;
-                    }
+
+    if let Some(tab) = s.tab() {
+        let (panes, borders) = tab.place(area);
+        let focus = panes
+            .iter()
+            .find(|(id, _)| *id == tab.focus)
+            .map(|(_, r)| *r)
+            .unwrap_or_default();
+        for b in &borders {
+            for i in 0..b.len as usize {
+                let (x, y) = if b.upright {
+                    (b.x as usize, b.y as usize + i)
+                } else {
+                    (b.x as usize + i, b.y as usize)
+                };
+                let beside = if b.upright {
+                    focus.contains(x as i32 + 1, y as i32) || focus.contains(x as i32 - 1, y as i32)
+                } else {
+                    focus.contains(x as i32, y as i32 + 1) || focus.contains(x as i32, y as i32 - 1)
+                };
+                if let Some(cell) = lines.get_mut(y).and_then(|l| l.get_mut(x)) {
+                    *cell = Cell {
+                        ch: if b.upright { '│' } else { '─' },
+                        fg: if beside { t.accent } else { t.dim },
+                        ..Cell::default()
+                    };
                 }
             }
         }
-        let y = (s.copy.line + offset).clamp(0, rows as i32 - 1) as u16;
-        screen.cursor = ((x0 + s.copy.col).min(w - 1) as u16, y);
-        screen.modes |= mode::CURSOR_VISIBLE;
+        for (id, r) in &panes {
+            let Some(p) = tab.pane(*id) else { continue };
+            let (rx, ry) = (r.x as usize, r.y as usize);
+            let snap = p.term.snapshot();
+            for (y, row) in snap.lines.iter().enumerate().take(r.h as usize) {
+                for (x, cell) in row.iter().enumerate().take(r.w as usize) {
+                    if let Some(slot) = lines.get_mut(ry + y).and_then(|l| l.get_mut(rx + x)) {
+                        *slot = *cell;
+                    }
+                }
+            }
+            if p.term.offset() > 0 && ry < h {
+                let note = format!(" -{} ", p.term.offset());
+                put(
+                    &mut lines[ry],
+                    (rx + r.w as usize).saturating_sub(note.len()).max(rx),
+                    &note,
+                    t.bar_fg,
+                    t.accent,
+                    0,
+                );
+            }
+            if *id != tab.focus {
+                continue;
+            }
+            if s.ui == Ui::Normal {
+                screen.cursor = (
+                    (rx + snap.cursor.0 as usize).min(w - 1) as u16,
+                    (ry + snap.cursor.1 as usize).min(h - 1) as u16,
+                );
+                screen.shape = snap.shape;
+                screen.kitty = snap.kitty;
+                screen.modes = snap.modes;
+                if snap.modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0 {
+                    screen.modes |= mode::MOUSE_SGR;
+                }
+            }
+            if copying {
+                let offset = p.term.offset() as i32;
+                if let Some((a, b)) = s.copy.selection() {
+                    for y in 0..r.h as usize {
+                        let l = y as i32 - offset;
+                        for x in 0..r.w as usize {
+                            if let Some(cell) = lines
+                                .get_mut(ry + y)
+                                .and_then(|row| row.get_mut(rx + x))
+                                .filter(|_| (l, x) >= a && (l, x) <= b)
+                            {
+                                cell.attrs ^= attr::REVERSE;
+                            }
+                        }
+                    }
+                }
+                let y = (s.copy.line + offset).clamp(0, r.h as i32 - 1) as usize;
+                screen.cursor = (
+                    (rx + s.copy.col).min(w - 1) as u16,
+                    (ry + y).min(h - 1) as u16,
+                );
+                screen.modes |= mode::CURSOR_VISIBLE;
+            }
+        }
     }
+    screen.modes |= mouse;
 
     if x0 > 0 {
         for (y, line) in lines.iter_mut().enumerate().take(rows) {
@@ -167,8 +226,9 @@ pub fn compose(s: &State) -> Screen {
                 }
                 Some(SideRow::Tab(wi, ti)) => {
                     let ws = &s.workspaces[*wi];
+                    let tab = &ws.tabs[*ti];
                     let active = *wi == s.ws && *ti == ws.active;
-                    let label: String = format!("{} {}", ti + 1, ws.tabs[*ti].label())
+                    let label: String = format!("{} {}", ti + 1, tab.label())
                         .chars()
                         .take(x0 - 4)
                         .collect();
@@ -181,6 +241,15 @@ pub fn compose(s: &State) -> Screen {
                         fill(line, 1, x0 - 1, bg);
                     }
                     put(line, 2, &label, fg, bg, 0);
+                    if let Some((ch, colour)) = mark(tab.status()) {
+                        line[1] = Cell {
+                            ch,
+                            fg: if active { t.bar_fg } else { colour },
+                            bg,
+                            attrs: attr::BOLD,
+                            ..Cell::default()
+                        };
+                    }
                 }
                 None => {}
             }
@@ -213,7 +282,8 @@ pub fn compose(s: &State) -> Screen {
                 attr::BOLD,
             );
             for (ti, tab) in ws.tabs.iter().enumerate() {
-                let label: String = format!(" {} {} ", ti + 1, tab.label())
+                let state = mark(tab.status()).map_or(String::new(), |(ch, _)| ch.to_string());
+                let label: String = format!(" {state}{} {} ", ti + 1, tab.label())
                     .chars()
                     .take(24)
                     .collect();
@@ -225,12 +295,11 @@ pub fn compose(s: &State) -> Screen {
                 at = put(bar, at, &label, fg, bg, 0);
             }
         }
-        let note = match (&s.message, s.awaiting_key) {
-            (Some(m), _) => m.clone(),
-            (None, _) if s.ui == Ui::Copy => {
-                "copy: v select  y copy  / search  n N next  q quit".into()
-            }
-            (None, true) => format!("ctrl+{} -", s.config.prefix),
+        let note = match (&s.message, s.awaiting_key, &s.ui) {
+            (Some(m), _, _) => m.clone(),
+            (None, _, Ui::Copy) => "copy: v select  y copy  / search  n N next  q quit".into(),
+            (None, _, Ui::Resize) => "resize: h j k l, any other key ends".into(),
+            (None, true, _) => format!("ctrl+{} -", s.config.prefix),
             _ => String::new(),
         };
         if !note.is_empty() {

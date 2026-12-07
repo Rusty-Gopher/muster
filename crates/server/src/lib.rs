@@ -8,13 +8,14 @@ pub mod config;
 pub mod copy;
 pub mod input;
 pub mod keys;
+pub mod layout;
 pub mod state;
 
 use compose::compose;
 use config::Config;
 use input::Input;
 use muster_proto::{Cell, ClientMsg, Frame, Hello, ServerMsg, VERSION, read_body, socket_path};
-use muster_term::{Palette, Pane};
+use muster_term::{Palette, Pane, Status};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::DumpableBehavior;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -85,6 +86,7 @@ struct Inner {
     generation: u64,
     dirty: bool,
     full: bool,
+    bell: bool,
 }
 
 struct Shared {
@@ -172,6 +174,30 @@ pub fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
     peer_uid == own_uid && own_uid != 0
 }
 
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// True when `pid` was started, however indirectly, by `ancestor` (SR-3). An accident guard only.
+pub fn descends_from(mut pid: u32, ancestor: u32) -> bool {
+    for _ in 0..64 {
+        if pid == ancestor {
+            return true;
+        }
+        match parent_of(pid) {
+            Some(p) if p > 0 => pid = p,
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn load_config(uid: u32) -> Result<Config, String> {
     match Config::path() {
         Some(p) => Config::load(&p, uid),
@@ -187,6 +213,17 @@ pub fn run() -> Result<(), String> {
     rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)
         .map_err(|e| format!("cannot disable core dumps: {e}"))?;
     let _ = rustix::process::setsid();
+    // Orphaned pane processes become our children again, so the SR-3 check still sees them.
+    rustix::process::set_child_subreaper(rustix::process::Pid::from_raw(1))
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(|| {
+        loop {
+            if rustix::process::wait(rustix::process::WaitOptions::empty()).is_err() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    });
+    let own_pid = std::process::id();
     rustix::process::umask(Mode::from_raw_mode(0o077));
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -218,6 +255,7 @@ pub fn run() -> Result<(), String> {
             generation: 0,
             dirty: false,
             full: false,
+            bell: false,
         }),
         wake: Condvar::new(),
         render_waiting: AtomicBool::new(false),
@@ -231,7 +269,10 @@ pub fn run() -> Result<(), String> {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let allowed = rustix::net::sockopt::socket_peercred(&stream)
-            .map(|c| peer_allowed(c.uid.as_raw(), uid.as_raw()))
+            .map(|c| {
+                peer_allowed(c.uid.as_raw(), uid.as_raw())
+                    && !descends_from(c.pid.as_raw_nonzero().get() as u32, own_pid)
+            })
             .unwrap_or(false);
         if !allowed || sh.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             if allowed {
@@ -249,7 +290,7 @@ pub fn run() -> Result<(), String> {
 }
 
 fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<PaneRt> {
-    let (_, cols, rows) = st.area();
+    let (cols, rows) = (st.area().w, st.area().h);
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     grantpt(&master)?;
     unlockpt(&master)?;
@@ -330,11 +371,12 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
                 break;
             };
             let notes = std::mem::take(&mut p.term.notes);
-            let changed = notes.title.is_some();
-            let copy = g.state.note(id, notes);
-            if changed || g.state.focused().is_some_and(|f| f.id == id) {
+            let noted = g.state.note(id, notes);
+            g.bell |= noted.bell;
+            if noted.redraw || noted.bell || g.state.visible(id) {
                 g.dirty = true;
             }
+            let copy = noted.copy;
             drop(g);
             sh.wake.notify_all();
             if !reply.is_empty() {
@@ -370,6 +412,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, cwd: Option<PathBuf>) -> io::Result<
         input,
         title: String::new(),
         pid,
+        status: Status::Unknown,
     })
 }
 
@@ -412,9 +455,14 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
         sh.stop()
     }
     let (kitty, palette) = (st.kitty, st.palette);
-    for tab in st.workspaces.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
-        tab.pane.term.set_kitty(kitty);
-        tab.pane.term.palette = palette;
+    for pane in st
+        .workspaces
+        .iter_mut()
+        .flat_map(|w| w.tabs.iter_mut())
+        .flat_map(|t| t.panes.iter_mut())
+    {
+        pane.term.set_kitty(kitty);
+        pane.term.palette = palette;
     }
     st.relayout();
     g.dirty = true;
@@ -546,7 +594,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     sh.wake.notify_all();
 }
 
-fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool)> {
+fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool, bool)> {
     sh.render_waiting.store(true, Ordering::Relaxed);
     let mut g = sh.lock();
     sh.render_waiting.store(false, Ordering::Relaxed);
@@ -586,13 +634,14 @@ fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool)> {
     }
     g.dirty = false;
     let full = std::mem::take(&mut g.full);
-    Some((compose(&g.state), full))
+    let bell = std::mem::take(&mut g.bell);
+    Some((compose(&g.state), full, bell))
 }
 
 fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
     let mut last: Vec<Vec<Cell>> = Vec::new();
     let mut last_meta = None;
-    while let Some((screen, full)) = next_screen(sh, my_gen) {
+    while let Some((screen, full, bell)) = next_screen(sh, my_gen) {
         let (rows, cols) = (screen.lines.len(), screen.lines.first().map_or(0, Vec::len));
         if rows == 0 || cols == 0 {
             continue;
@@ -606,7 +655,7 @@ fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
             .map(|(y, l)| (y as u16, l.clone()))
             .collect();
         let meta = (screen.cursor, screen.shape, screen.modes, screen.kitty);
-        if lines.is_empty() && last_meta == Some(meta) {
+        if lines.is_empty() && last_meta == Some(meta) && !bell {
             continue;
         }
         let frame = Frame {
@@ -617,6 +666,7 @@ fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
             shape: screen.shape,
             modes: screen.modes,
             kitty: screen.kitty,
+            bell,
         };
         if conn.send(&ServerMsg::Frame(frame)).is_err() {
             conn.close();
@@ -682,6 +732,31 @@ mod tests {
         std::panic::set_hook(hook);
         assert_eq!(r, None);
         assert_eq!(guarded(|| 7), Some(7));
+    }
+
+    #[test]
+    fn sr_03_descendants_are_recognised() {
+        let me = std::process::id();
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 5 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        assert!(descends_from(child.id(), me));
+        assert!(descends_from(grandchild, me));
+        assert!(descends_from(me, me));
+        assert!(!descends_from(1, me));
+        assert!(!descends_from(me, child.id()));
+        assert!(!descends_from(u32::MAX - 1, me));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[test]

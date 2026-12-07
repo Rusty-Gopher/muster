@@ -21,6 +21,9 @@ const MAX_REPLIES_PER_FEED: usize = 4096;
 const MAX_OSC: usize = 4096;
 const MAX_TITLE: usize = 64;
 const MAX_COPY: usize = 100_000;
+const STATUS_PREFIX: &[u8] = b"7717;state=";
+const MAX_STATUS: usize = 24;
+const STATUS_PER_SECOND: u32 = 20;
 const MAX_MARKS: usize = 8;
 const PIECE: usize = 16;
 
@@ -36,9 +39,51 @@ enum Guard {
     DropEsc,
 }
 
+/// What a Claude Code session says it is doing (FR-10). Only these values exist (SR-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Status {
+    #[default]
+    Unknown,
+    Working,
+    Blocked,
+    Done,
+}
+
+impl Status {
+    fn parse(body: &[u8]) -> Option<Status> {
+        match body.strip_prefix(STATUS_PREFIX)? {
+            b"working" => Some(Status::Working),
+            b"blocked" => Some(Status::Blocked),
+            b"done" => Some(Status::Done),
+            b"unknown" => Some(Status::Unknown),
+            _ => None,
+        }
+    }
+}
+
 impl Guard {
-    fn filter(&mut self, input: &[u8], out: &mut Vec<u8>) {
+    /// `osc` collects the start of the current string so a status report can be read from it.
+    fn filter(
+        &mut self,
+        input: &[u8],
+        out: &mut Vec<u8>,
+        osc: &mut Vec<u8>,
+        found: &mut Option<Status>,
+    ) {
         for &b in input {
+            match (*self, b) {
+                (Guard::Esc | Guard::OscEsc(_) | Guard::DropEsc, b']') => osc.clear(),
+                (Guard::Osc(_), 0x07) | (Guard::OscEsc(_), b'\\') => {
+                    if let Some(s) = Status::parse(osc) {
+                        *found = Some(s);
+                    }
+                    osc.clear();
+                }
+                (Guard::Osc(_), _) if b >= 0x20 && osc.len() < MAX_STATUS => osc.push(b),
+                (Guard::Osc(_), 0x1b) => {}
+                (Guard::Osc(_), _) => osc.resize(MAX_STATUS + 1, 0),
+                _ => {}
+            }
             let (next, keep) = match (*self, b) {
                 (Guard::Ground, 0x1b) => (Guard::Esc, true),
                 (Guard::Ground, _) => (Guard::Ground, true),
@@ -136,6 +181,9 @@ pub struct Pane {
     parser: Processor,
     events: mpsc::Receiver<Event>,
     guard: Guard,
+    osc: Vec<u8>,
+    status_window: Option<Instant>,
+    status_count: u32,
     scrollback: usize,
     kitty: bool,
     pub palette: Palette,
@@ -149,6 +197,7 @@ pub struct Notes {
     /// Text the pane wants on the clipboard (OSC 52 write).
     pub copy: Option<String>,
     pub bell: bool,
+    pub status: Option<Status>,
 }
 
 /// Makes pane-chosen text safe to show (SR-10).
@@ -206,6 +255,9 @@ impl Pane {
             parser: Processor::new(),
             events,
             guard: Guard::default(),
+            osc: Vec::new(),
+            status_window: None,
+            status_count: 0,
             scrollback,
             kitty: false,
             palette: Palette::default(),
@@ -216,7 +268,23 @@ impl Pane {
     /// Parses pane output and returns the bytes to send back to the pane.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut clean = Vec::with_capacity(bytes.len());
-        self.guard.filter(bytes, &mut clean);
+        let mut status = None;
+        self.guard
+            .filter(bytes, &mut clean, &mut self.osc, &mut status);
+        if let Some(s) = status {
+            let now = Instant::now();
+            if self
+                .status_window
+                .is_none_or(|w| now.duration_since(w).as_secs() >= 1)
+            {
+                self.status_window = Some(now);
+                self.status_count = 0;
+            }
+            self.status_count += 1;
+            if self.status_count <= STATUS_PER_SECOND {
+                self.notes.status = Some(s);
+            }
+        }
         let mut rest = clean.as_slice();
         while !rest.is_empty() {
             let ascii = rest
@@ -756,12 +824,17 @@ mod tests {
     fn sr_14_endless_osc_is_cut_off() {
         let mut out = Vec::new();
         let mut g = Guard::default();
-        g.filter(b"\x1b]0;", &mut out);
+        g.filter(b"\x1b]0;", &mut out, &mut Vec::new(), &mut None);
         for _ in 0..1000 {
-            g.filter(&[b'A'; 1000], &mut out);
+            g.filter(&[b'A'; 1000], &mut out, &mut Vec::new(), &mut None);
         }
         assert!(out.len() <= MAX_OSC + 8, "{}", out.len());
-        g.filter(b"tail\x07ok\x1b]2;short\x1b\\done", &mut out);
+        g.filter(
+            b"tail\x07ok\x1b]2;short\x1b\\done",
+            &mut out,
+            &mut Vec::new(),
+            &mut None,
+        );
         assert!(out.ends_with(b"\x18ok\x1b]2;short\x1b\\done"));
 
         let mut p = Pane::new(40, 4, 50);
@@ -769,6 +842,66 @@ mod tests {
         p.feed(&vec![b'B'; 100_000]);
         p.feed(b"\x07visible");
         assert_eq!(text(&p).trim(), "visible");
+    }
+
+    #[test]
+    fn fr_13_status_sequence_sets_the_state() {
+        let mut p = Pane::new(40, 4, 50);
+        for (text, want) in [
+            ("working", Status::Working),
+            ("blocked", Status::Blocked),
+            ("done", Status::Done),
+            ("unknown", Status::Unknown),
+        ] {
+            assert!(
+                p.feed(format!("a\x1b]7717;state={text}\x07b").as_bytes())
+                    .is_empty()
+            );
+            assert_eq!(p.notes.status.take(), Some(want));
+        }
+        p.feed(b"\x1b]7717;state=blo");
+        p.feed(b"cked\x1b\\");
+        assert_eq!(p.notes.status.take(), Some(Status::Blocked));
+        assert_eq!(text(&p).trim(), "abababab");
+    }
+
+    #[test]
+    fn sr_05_sr_13_status_takes_only_listed_values_and_does_nothing_else() {
+        let mut p = Pane::new(40, 4, 50);
+        let bad: &[&[u8]] = &[
+            b"\x1b]7717;state=root\x07",
+            b"\x1b]7717;state=working;rm -rf\x07",
+            b"\x1b]7717;state=WORKING\x07",
+            b"\x1b]7717;state=\x07",
+            b"\x1b]7717;run=ls\x07",
+            b"\x1b]7718;state=done\x07",
+            b"\x1b]7717;state=done\x00\x07",
+            b"7717;state=done\x07",
+            b"\x1b]0;x\x1b]7717;state=don\x1b]e\x07",
+            b"\x1b]7717;state=workingAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x07",
+        ];
+        for b in bad {
+            let reply = p.feed(b);
+            assert!(
+                reply.is_empty() && p.notes.status.is_none(),
+                "{:?}",
+                String::from_utf8_lossy(b)
+            );
+            assert!(p.notes.copy.is_none());
+        }
+    }
+
+    #[test]
+    fn sr_05_status_flood_is_rate_limited() {
+        let mut p = Pane::new(40, 4, 50);
+        for _ in 0..STATUS_PER_SECOND {
+            p.feed(b"\x1b]7717;state=working\x07");
+        }
+        assert_eq!(p.notes.status.take(), Some(Status::Working));
+        for _ in 0..10_000 {
+            p.feed(b"\x1b]7717;state=blocked\x07");
+        }
+        assert_eq!(p.notes.status, None);
     }
 
     #[test]

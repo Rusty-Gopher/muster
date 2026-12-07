@@ -1,11 +1,12 @@
-//! Workspaces, tabs and what each key does. No sockets or threads here.
+//! Workspaces, tabs, panes and what each key does. No sockets or threads here.
 
 use crate::config::{ACTIONS, Action, Config};
 use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Token};
 use crate::keys::{self, Key};
+use crate::layout::{self, Border, Dir, MIN_H, MIN_W, Node, Rect};
 use muster_proto::mode;
-use muster_term::{Notes, Palette, Pane, clean_label};
+use muster_term::{Notes, Palette, Pane, Status, clean_label};
 use rustix::process::{Pid, Signal};
 use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 use std::io;
@@ -15,7 +16,9 @@ use std::sync::mpsc::SyncSender;
 
 const MAX_NAME: usize = 64;
 const MAX_TABS: usize = 64;
+const MAX_PANES: usize = 16;
 const WHEEL_LINES: i32 = 3;
+const RESIZE_STEP: u16 = 50;
 
 pub struct PaneRt {
     pub id: u64,
@@ -24,6 +27,7 @@ pub struct PaneRt {
     pub input: SyncSender<Vec<u8>>,
     pub title: String,
     pub pid: u32,
+    pub status: Status,
 }
 
 impl PaneRt {
@@ -46,7 +50,7 @@ impl PaneRt {
         if let Ok(group) = tcgetpgrp(&self.master) {
             let _ = rustix::process::kill_process_group(group, Signal::HUP);
         }
-        if let Some(pid) = Pid::from_raw(self.pid as i32) {
+        if let Some(pid) = Pid::from_raw(self.pid as i32).filter(|_| self.pid > 1) {
             let _ = rustix::process::kill_process(pid, Signal::HUP);
         }
     }
@@ -66,17 +70,10 @@ impl PaneRt {
 
 pub struct Tab {
     pub name: Option<String>,
-    pub pane: PaneRt,
-}
-
-impl Tab {
-    pub fn label(&self) -> String {
-        match &self.name {
-            Some(n) => n.clone(),
-            None if self.pane.title.is_empty() => "shell".into(),
-            None => short_title(&self.pane.title),
-        }
-    }
+    pub panes: Vec<PaneRt>,
+    pub tree: Node,
+    pub focus: u64,
+    pub zoom: bool,
 }
 
 /// Shells set titles like `user@host: ~/src/app`; the last folder is what tells tabs apart.
@@ -95,6 +92,84 @@ fn short_title(title: &str) -> String {
             }
         }
         _ => title.to_string(),
+    }
+}
+
+impl Tab {
+    pub fn new(pane: PaneRt) -> Tab {
+        Tab {
+            name: None,
+            tree: Node::Leaf(pane.id),
+            focus: pane.id,
+            panes: vec![pane],
+            zoom: false,
+        }
+    }
+
+    pub fn pane(&self, id: u64) -> Option<&PaneRt> {
+        self.panes.iter().find(|p| p.id == id)
+    }
+
+    pub fn pane_mut(&mut self, id: u64) -> Option<&mut PaneRt> {
+        self.panes.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn label(&self) -> String {
+        match (&self.name, self.pane(self.focus)) {
+            (Some(n), _) => n.clone(),
+            (None, Some(p)) if !p.title.is_empty() => short_title(&p.title),
+            _ => "shell".into(),
+        }
+    }
+
+    /// The most urgent state among the tab's panes.
+    pub fn status(&self) -> Status {
+        let rank = |s: Status| match s {
+            Status::Blocked => 3,
+            Status::Working => 2,
+            Status::Done => 1,
+            Status::Unknown => 0,
+        };
+        self.panes
+            .iter()
+            .map(|p| p.status)
+            .max_by_key(|s| rank(*s))
+            .unwrap_or_default()
+    }
+
+    /// Where each visible pane and border goes inside `area`.
+    pub fn place(&self, area: Rect) -> (Vec<(u64, Rect)>, Vec<Border>) {
+        let (mut panes, mut borders) = (Vec::new(), Vec::new());
+        if self.zoom {
+            panes.push((self.focus, area));
+        } else {
+            self.tree.place(area, &mut panes, &mut borders);
+        }
+        (panes, borders)
+    }
+
+    fn relayout(&mut self, area: Rect) {
+        for (id, r) in self.place(area).0 {
+            if let Some(p) = self.pane_mut(id) {
+                p.resize(r.w, r.h);
+            }
+        }
+    }
+
+    /// Takes a pane out of the tab. The tab is empty when this returns `None` for the tree.
+    fn remove(&mut self, id: u64) -> Option<PaneRt> {
+        let at = self.panes.iter().position(|p| p.id == id)?;
+        let pane = self.panes.remove(at);
+        let tree = std::mem::replace(&mut self.tree, Node::Leaf(0));
+        self.tree = tree.remove(id).unwrap_or(Node::Leaf(0));
+        if self.focus == id {
+            self.focus = self
+                .panes
+                .get(at.min(self.panes.len().saturating_sub(1)))
+                .map_or(0, |p| p.id);
+            self.zoom = false;
+        }
+        Some(pane)
     }
 }
 
@@ -130,6 +205,7 @@ pub enum Ui {
     Help,
     Picker(usize),
     Copy,
+    Resize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +220,14 @@ pub enum Effect {
 pub enum SideRow {
     Workspace(usize),
     Tab(usize, usize),
+}
+
+/// What the server does after a pane's notes are recorded.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Noted {
+    pub copy: Option<String>,
+    pub bell: bool,
+    pub redraw: bool,
 }
 
 pub type Spawn<'a> = &'a mut dyn FnMut(&State, Option<PathBuf>) -> io::Result<PaneRt>;
@@ -181,21 +265,26 @@ impl State {
         }
     }
 
-    /// Left edge, width and height of the pane area.
-    pub fn area(&self) -> (u16, u16, u16) {
-        let (w, h) = self.size;
+    /// The part of the screen that panes share.
+    pub fn area(&self) -> Rect {
+        let (w, h) = (self.size.0.max(1), self.size.1.max(1));
         let x = if self.sidebar && w >= self.config.sidebar_width + 20 {
             self.config.sidebar_width
         } else {
             0
         };
-        (x, (w - x).max(1), h.saturating_sub(1).max(1))
+        Rect {
+            x,
+            y: 0,
+            w: (w - x).max(1),
+            h: h.saturating_sub(1).max(1),
+        }
     }
 
     pub fn relayout(&mut self) {
-        let (_, cols, rows) = self.area();
+        let area = self.area();
         for tab in self.workspaces.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
-            tab.pane.resize(cols, rows);
+            tab.relayout(area);
         }
     }
 
@@ -205,22 +294,61 @@ impl State {
         self.relayout();
     }
 
-    pub fn focused(&self) -> Option<&PaneRt> {
+    pub fn tab(&self) -> Option<&Tab> {
         let w = self.workspaces.get(self.ws)?;
-        w.tabs.get(w.active).map(|t| &t.pane)
+        w.tabs.get(w.active)
+    }
+
+    pub fn tab_mut(&mut self) -> Option<&mut Tab> {
+        let w = self.workspaces.get_mut(self.ws)?;
+        w.tabs.get_mut(w.active)
+    }
+
+    pub fn focused(&self) -> Option<&PaneRt> {
+        let t = self.tab()?;
+        t.pane(t.focus)
     }
 
     pub fn focused_mut(&mut self) -> Option<&mut PaneRt> {
-        let w = self.workspaces.get_mut(self.ws)?;
-        w.tabs.get_mut(w.active).map(|t| &mut t.pane)
+        let t = self.tab_mut()?;
+        t.pane_mut(t.focus)
+    }
+
+    /// The focused pane's place on screen.
+    pub fn focus_rect(&self) -> Option<Rect> {
+        let t = self.tab()?;
+        t.place(self.area())
+            .0
+            .into_iter()
+            .find(|(id, _)| *id == t.focus)
+            .map(|(_, r)| r)
     }
 
     pub fn pane_mut(&mut self, id: u64) -> Option<&mut PaneRt> {
         self.workspaces
             .iter_mut()
             .flat_map(|w| w.tabs.iter_mut())
-            .map(|t| &mut t.pane)
-            .find(|p| p.id == id)
+            .find_map(|t| t.pane_mut(id))
+    }
+
+    fn locate(&self, id: u64) -> Option<(usize, usize)> {
+        self.workspaces.iter().enumerate().find_map(|(wi, w)| {
+            w.tabs
+                .iter()
+                .position(|t| t.pane(id).is_some())
+                .map(|ti| (wi, ti))
+        })
+    }
+
+    /// True when the pane is drawn right now.
+    pub fn visible(&self, id: u64) -> bool {
+        self.tab().is_some_and(|t| {
+            if t.zoom {
+                t.focus == id
+            } else {
+                t.pane(id).is_some()
+            }
+        })
     }
 
     pub fn sidebar_rows(&self) -> Vec<SideRow> {
@@ -241,8 +369,19 @@ impl State {
                 if wi == self.ws { " (current)" } else { "" }
             ));
             for (ti, t) in w.tabs.iter().enumerate() {
+                let state = match t.status() {
+                    Status::Unknown => "",
+                    Status::Working => " [working]",
+                    Status::Blocked => " [blocked]",
+                    Status::Done => " [done]",
+                };
+                let panes = if t.panes.len() > 1 {
+                    format!(" ({} panes)", t.panes.len())
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "  {} {}{}\n",
+                    "  {} {}{panes}{state}{}\n",
                     ti + 1,
                     t.label(),
                     if ti == w.active { " *" } else { "" }
@@ -258,7 +397,7 @@ impl State {
             let pane = spawn(self, None)?;
             self.workspaces.push(Workspace {
                 name: "main".into(),
-                tabs: vec![Tab { name: None, pane }],
+                tabs: vec![Tab::new(pane)],
                 active: 0,
             });
             self.ws = 0;
@@ -266,32 +405,61 @@ impl State {
         Ok(())
     }
 
-    /// Records what a pane asked for. Returns text to copy if the pane may write the clipboard (SR-8).
-    pub fn note(&mut self, id: u64, notes: Notes) -> Option<String> {
+    /// Records what a pane asked for: title, status (SR-5) and clipboard text (SR-8).
+    pub fn note(&mut self, id: u64, notes: Notes) -> Noted {
         let allow = self.config.osc52_write;
-        let pane = self.pane_mut(id)?;
+        let hidden = !self.visible(id);
+        let label = self
+            .locate(id)
+            .map(|(wi, ti)| self.workspaces[wi].tabs[ti].label());
+        let mut out = Noted::default();
+        let Some(pane) = self.pane_mut(id) else {
+            return out;
+        };
         if let Some(t) = notes.title {
+            out.redraw = pane.title != t;
             pane.title = t;
         }
-        notes.copy.filter(|_| allow)
+        if let Some(s) = notes.status.filter(|s| *s != pane.status) {
+            out.redraw = true;
+            out.bell = s == Status::Blocked && hidden;
+            pane.status = s;
+            if let Some(name) = label.filter(|_| out.bell) {
+                self.message = Some(format!("waiting for you: {name}"));
+            }
+        }
+        out.copy = notes.copy.filter(|_| allow);
+        out
     }
 
     /// Forgets a pane whose program ended. True when nothing is left to run.
     pub fn remove_pane(&mut self, id: u64) -> bool {
-        let found = self.workspaces.iter().enumerate().find_map(|(wi, w)| {
-            w.tabs
-                .iter()
-                .position(|t| t.pane.id == id)
-                .map(|ti| (wi, ti))
-        });
-        if let Some((wi, ti)) = found {
-            self.drop_tab(wi, ti);
+        if let Some((wi, ti)) = self.locate(id) {
+            self.take_pane(wi, ti, id);
         }
         self.workspaces.is_empty()
     }
 
-    fn drop_tab(&mut self, wi: usize, ti: usize) -> Tab {
+    fn take_pane(&mut self, wi: usize, ti: usize, id: u64) -> Option<PaneRt> {
+        let shown = wi == self.ws && self.workspaces[wi].active == ti;
+        let tab = &mut self.workspaces[wi].tabs[ti];
         // A prompt or copy cursor that belonged to the closing pane must not act on its neighbour.
+        if shown && tab.focus == id {
+            self.ui = Ui::Normal;
+            self.copy = Copy::default();
+            self.awaiting_key = false;
+        }
+        let pane = tab.remove(id);
+        if tab.panes.is_empty() {
+            self.drop_tab(wi, ti);
+        } else {
+            let area = self.area();
+            self.workspaces[wi].tabs[ti].relayout(area);
+        }
+        pane
+    }
+
+    fn drop_tab(&mut self, wi: usize, ti: usize) -> Tab {
         if wi == self.ws && self.workspaces[wi].active == ti {
             self.ui = Ui::Normal;
             self.copy = Copy::default();
@@ -318,6 +486,9 @@ impl State {
         let Some(p) = self.focused_mut() else { return };
         if p.term.offset() > 0 {
             p.term.scroll_bottom();
+        }
+        if p.status == Status::Done {
+            p.status = Status::Unknown;
         }
         if p.input.try_send(bytes).is_err() {
             self.message = Some("input dropped: the program is not reading".into());
@@ -404,6 +575,22 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::Resize => {
+                let dir = match key {
+                    Key::Char('h') | Key::Left => Some(Dir::Left),
+                    Key::Char('l') | Key::Right => Some(Dir::Right),
+                    Key::Char('k') | Key::Up => Some(Dir::Up),
+                    Key::Char('j') | Key::Down => Some(Dir::Down),
+                    _ => None,
+                };
+                if let Some(dir) = dir {
+                    if let Some(t) = self.tab_mut() {
+                        t.tree.resize(t.focus, dir, RESIZE_STEP);
+                    }
+                    self.relayout();
+                    self.ui = Ui::Resize;
+                }
+            }
             Ui::Copy => {
                 let mut copy = std::mem::take(&mut self.copy);
                 let outcome = self
@@ -470,11 +657,7 @@ impl State {
                 self.copy = copy;
             }
             Prompt::RenameTab => {
-                if let Some(t) = self
-                    .workspaces
-                    .get_mut(self.ws)
-                    .and_then(|w| w.tabs.get_mut(w.active))
-                {
+                if let Some(t) = self.tab_mut() {
                     t.name = (!name.is_empty()).then_some(name);
                 }
             }
@@ -496,13 +679,82 @@ impl State {
                     };
                     self.workspaces.push(Workspace {
                         name,
-                        tabs: vec![Tab { name: None, pane }],
+                        tabs: vec![Tab::new(pane)],
                         active: 0,
                     });
                     self.ws = self.workspaces.len() - 1;
+                    self.relayout();
                 }
                 Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
             },
+        }
+    }
+
+    fn split(&mut self, side_by_side: bool, spawn: Spawn) {
+        let Some(r) = self.focus_rect() else { return };
+        let (count, zoomed) = self.tab().map_or((0, false), |t| (t.panes.len(), t.zoom));
+        let room = if side_by_side {
+            r.w > 2 * MIN_W
+        } else {
+            r.h > 2 * MIN_H
+        };
+        if zoomed || !room || count >= MAX_PANES {
+            self.message = Some(
+                if zoomed {
+                    "leave zoom first"
+                } else if !room {
+                    "the pane is too small to split"
+                } else {
+                    "a tab holds at most 16 panes"
+                }
+                .into(),
+            );
+            return;
+        }
+        let cwd = self.focused().and_then(PaneRt::cwd);
+        match spawn(self, cwd) {
+            Ok(pane) => {
+                if let Some(t) = self.tab_mut() {
+                    t.tree.split(t.focus, side_by_side, pane.id);
+                    t.focus = pane.id;
+                    t.panes.push(pane);
+                }
+                self.relayout();
+            }
+            Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
+        }
+    }
+
+    fn jump_blocked(&mut self) {
+        let here = (
+            self.ws,
+            self.workspaces.get(self.ws).map_or(0, |w| w.active),
+            self.tab().map_or(0, |t| t.focus),
+        );
+        let mut all = Vec::new();
+        for (wi, w) in self.workspaces.iter().enumerate() {
+            for (ti, t) in w.tabs.iter().enumerate() {
+                all.extend(
+                    t.panes
+                        .iter()
+                        .map(|p| ((wi, ti, p.id), p.status == Status::Blocked)),
+                );
+            }
+        }
+        let at = all.iter().position(|(k, _)| *k == here).unwrap_or(0);
+        let next = (1..=all.len())
+            .map(|i| all[(at + i) % all.len()])
+            .find(|(_, blocked)| *blocked);
+        match next {
+            Some(((wi, ti, id), _)) => {
+                self.ws = wi;
+                self.workspaces[wi].active = ti;
+                let t = &mut self.workspaces[wi].tabs[ti];
+                t.zoom = t.zoom && t.focus == id;
+                t.focus = id;
+                self.relayout();
+            }
+            None => self.message = Some("no session is waiting for you".into()),
         }
     }
 
@@ -511,6 +763,13 @@ impl State {
         let Some((count, active)) = self.workspaces.get(wi).map(|w| (w.tabs.len(), w.active))
         else {
             return;
+        };
+        let area = self.area();
+        let step = |t: &Tab, by: usize| {
+            t.panes
+                .iter()
+                .position(|p| p.id == t.focus)
+                .map(|i| t.panes[(i + by) % t.panes.len()].id)
         };
         match action {
             Action::Detach => fx.push(Effect::Detach),
@@ -555,18 +814,23 @@ impl State {
                 match spawn(self, cwd) {
                     Ok(pane) => {
                         let w = &mut self.workspaces[wi];
-                        w.tabs.insert(active + 1, Tab { name: None, pane });
+                        w.tabs.insert(active + 1, Tab::new(pane));
                         w.active = active + 1;
+                        self.relayout();
                     }
                     Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
                 }
             }
             Action::CloseTab => {
-                self.drop_tab(wi, active).pane.hang_up();
+                for p in self.drop_tab(wi, active).panes {
+                    p.hang_up();
+                }
             }
             Action::CloseWorkspace => {
                 for _ in 0..count {
-                    self.drop_tab(wi, 0).pane.hang_up();
+                    for p in self.drop_tab(wi, 0).panes {
+                        p.hang_up();
+                    }
                 }
             }
             Action::CopyMode => {
@@ -575,6 +839,49 @@ impl State {
                     self.ui = Ui::Copy;
                 }
             }
+            Action::SplitRight => self.split(true, spawn),
+            Action::SplitDown => self.split(false, spawn),
+            Action::ClosePane => {
+                let id = self.workspaces[wi].tabs[active].focus;
+                if let Some(p) = self.take_pane(wi, active, id) {
+                    p.hang_up();
+                }
+            }
+            Action::Zoom => {
+                let t = &mut self.workspaces[wi].tabs[active];
+                t.zoom = !t.zoom && t.panes.len() > 1;
+                self.relayout();
+            }
+            Action::ResizeMode => {
+                let t = &self.workspaces[wi].tabs[active];
+                if t.panes.len() > 1 && !t.zoom {
+                    self.ui = Ui::Resize;
+                }
+            }
+            Action::FocusLeft | Action::FocusRight | Action::FocusUp | Action::FocusDown => {
+                let dir = match action {
+                    Action::FocusLeft => Dir::Left,
+                    Action::FocusRight => Dir::Right,
+                    Action::FocusUp => Dir::Up,
+                    _ => Dir::Down,
+                };
+                let t = &mut self.workspaces[wi].tabs[active];
+                if let Some(id) = layout::neighbor(&t.place(area).0, t.focus, dir) {
+                    t.focus = id;
+                }
+            }
+            Action::NextPane | Action::PrevPane => {
+                let t = &mut self.workspaces[wi].tabs[active];
+                let by = if action == Action::NextPane {
+                    1
+                } else {
+                    t.panes.len().saturating_sub(1)
+                };
+                if let Some(id) = step(t, by).filter(|_| !t.zoom) {
+                    t.focus = id;
+                }
+            }
+            Action::JumpBlocked => self.jump_blocked(),
         }
         if self.workspaces.is_empty() {
             fx.push(Effect::Stop);
@@ -599,8 +906,8 @@ impl State {
         if self.ui != Ui::Normal {
             return;
         }
-        let (x0, cols, rows) = self.area();
-        if m.x < x0 {
+        let area = self.area();
+        if m.x < area.x {
             if !m.release && m.button == 0 {
                 match self.sidebar_rows().get(m.y as usize) {
                     Some(SideRow::Workspace(w)) => self.ws = *w,
@@ -613,10 +920,23 @@ impl State {
             }
             return;
         }
-        if m.y >= rows || m.x >= x0 + cols {
+        let Some(t) = self.tab_mut() else { return };
+        let Some((id, r)) = t
+            .place(area)
+            .0
+            .into_iter()
+            .find(|(_, r)| r.contains(m.x as i32, m.y as i32))
+        else {
+            return;
+        };
+        if id != t.focus {
+            // The first press on another pane only moves the focus there.
+            if !m.release && m.button & !3 == 0 {
+                t.focus = id;
+            }
             return;
         }
-        let Some(p) = self.focused_mut() else { return };
+        let Some(p) = t.pane_mut(id) else { return };
         let modes = p.term.modes();
         let wants = modes & (mode::MOUSE_CLICK | mode::MOUSE_DRAG | mode::MOUSE_MOTION) != 0;
         if !wants {
@@ -642,7 +962,7 @@ impl State {
         if moving && !allowed {
             return;
         }
-        let (x, y) = (m.x - x0, m.y);
+        let (x, y) = (m.x - r.x, m.y - r.y);
         let bytes = if modes & mode::MOUSE_SGR != 0 {
             format!(
                 "\x1b[<{};{};{}{}",
@@ -700,6 +1020,7 @@ mod tests {
                 input,
                 title: String::new(),
                 pid: 0,
+                status: Status::Unknown,
             },
             rx,
         )
@@ -711,10 +1032,7 @@ mod tests {
         let (p, rx) = pane(1, setup);
         s.workspaces.push(Workspace {
             name: "main".into(),
-            tabs: vec![Tab {
-                name: None,
-                pane: p,
-            }],
+            tabs: vec![Tab::new(p)],
             active: 0,
         });
         (s, rx)
@@ -750,7 +1068,15 @@ mod tests {
     #[test]
     fn fr_08_mouse_is_moved_into_pane_coordinates() {
         let (mut s, rx) = state(b"\x1b[?1000h\x1b[?1006h");
-        assert_eq!(s.area(), (24, 76, 29));
+        assert_eq!(
+            s.area(),
+            Rect {
+                x: 24,
+                y: 0,
+                w: 76,
+                h: 29
+            }
+        );
         click(&mut s, 0, 30, 5);
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[<0;7;6M");
         let (mut s, rx) = state(b"\x1b[?1000h");
@@ -787,10 +1113,7 @@ mod tests {
     fn sr_04_a_prompt_does_not_carry_over_when_its_pane_closes() {
         let (mut s, _rx) = state(b"");
         let (second, _rx2) = pane(2, b"");
-        s.workspaces[0].tabs.push(Tab {
-            name: None,
-            pane: second,
-        });
+        s.workspaces[0].tabs.push(Tab::new(second));
         s.workspaces[0].active = 1;
         s.ui = Ui::Prompt(Prompt::RenameTab, "wrong".into());
         assert!(!s.remove_pane(2));
@@ -810,10 +1133,7 @@ mod tests {
     fn sr_04_keys_reach_only_the_focused_pane() {
         let (mut s, rx1) = state(b"");
         let (second, rx2) = pane(2, b"");
-        s.workspaces[0].tabs.push(Tab {
-            name: None,
-            pane: second,
-        });
+        s.workspaces[0].tabs.push(Tab::new(second));
         s.on_tokens(
             vec![Token::Raw(b"one".to_vec()), Token::Paste(b"p".to_vec())],
             &mut |_, _| Err(io::Error::other("no")),

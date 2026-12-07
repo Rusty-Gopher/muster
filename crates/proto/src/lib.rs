@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Protocol version; both sides must match (TR-20).
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Largest paste the server accepts (TR-10).
 pub const MAX_PASTE: usize = 16 << 20;
 /// Largest message body either side accepts.
@@ -106,6 +106,8 @@ pub struct Frame {
     pub modes: u32,
     /// Kitty keyboard flags the pane asked for.
     pub kitty: u8,
+    /// Ring the outer terminal's bell once.
+    pub bell: bool,
 }
 
 /// First message from the client.
@@ -387,6 +389,7 @@ impl ServerMsg {
                 v.push(f.shape as u8);
                 v.extend_from_slice(&f.modes.to_le_bytes());
                 v.push(f.kitty);
+                v.push(f.bell as u8);
                 for (y, cells) in &f.lines {
                     v.extend_from_slice(&y.to_le_bytes());
                     for c in cells {
@@ -428,7 +431,8 @@ impl ServerMsg {
                 };
                 let modes = r.u32()?;
                 let kitty = r.u8()?;
-                if modes & !mode::ALL != 0 || kitty > 31 {
+                let bell = r.u8()?;
+                if modes & !mode::ALL != 0 || kitty > 31 || bell > 1 {
                     return Err(Invalid("bad modes"));
                 }
                 let mut lines = Vec::with_capacity(n as usize);
@@ -471,6 +475,7 @@ impl ServerMsg {
                     shape,
                     modes,
                     kitty,
+                    bell: bell == 1,
                 })
             }
             3 => ServerMsg::Detached(r.string(256)?),
@@ -526,6 +531,7 @@ mod tests {
             shape: Shape::Beam,
             modes: mode::ALT_SCREEN,
             kitty: 5,
+            bell: true,
         };
         for m in [
             ServerMsg::Hello { version: 7 },
@@ -601,7 +607,7 @@ mod tests {
             assert!(ServerMsg::decode(&good[4..4 + cut]).is_err());
         }
         let mut surrogate = good.clone();
-        surrogate[4 + 19..4 + 23].copy_from_slice(&0xD800u32.to_le_bytes());
+        surrogate[4 + 20..4 + 24].copy_from_slice(&0xD800u32.to_le_bytes());
         assert!(ServerMsg::decode(body(&surrogate)).is_err());
     }
 
