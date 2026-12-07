@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const MAX_SPEC_TABS: usize = 64;
+const MAX_OWN_FILE: u64 = 1 << 20;
 const MAX_SPEC_SPACES: usize = 32;
 
 /// One tab in a workspace file or in the saved layout (FR-3, FR-20).
@@ -377,17 +378,40 @@ pub fn quote(s: &str) -> String {
 
 /// Reads a file muster will act on. It must be the user's own and not writable by others (SR-21).
 pub fn read_own(path: &Path, uid: u32) -> Result<String, String> {
-    let md = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_own_or_missing(path, uid)?
+        .ok_or_else(|| format!("{}: No such file or directory", path.display()))
+}
+
+/// Like `read_own`, with `None` for a file that does not exist. The checks are made on the
+/// opened file, so the file cannot be swapped between the check and the read.
+pub fn read_own_or_missing(path: &Path, uid: u32) -> Result<Option<String>, String> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = match rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(format!("{}: {}", path.display(), std::io::Error::from(e))),
+    };
+    let file = std::fs::File::from(fd);
+    let md = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if md.uid() != uid || md.mode() & 0o022 != 0 || !md.is_file() {
         return Err(format!(
             "{}: must be your own file, not writable by group or others",
             path.display()
         ));
     }
-    if md.len() > 1 << 20 {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_OWN_FILE + 1), &mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.len() as u64 > MAX_OWN_FILE {
         return Err(format!("{}: too large", path.display()));
     }
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    Ok(Some(text))
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
@@ -438,22 +462,10 @@ impl Config {
 
     /// Loads the file; a missing file gives the defaults. The file must be the user's own (SR-21).
     pub fn load(path: &Path, uid: u32) -> Result<Config, String> {
-        let md = match std::fs::metadata(path) {
-            Ok(md) => md,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        };
-        if md.uid() != uid || md.mode() & 0o022 != 0 || !md.is_file() {
-            return Err(format!(
-                "{}: must be your own file, not writable by group or others",
-                path.display()
-            ));
+        match read_own_or_missing(path, uid)? {
+            Some(text) => Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            None => Ok(Config::default()),
         }
-        if md.len() > 1 << 20 {
-            return Err(format!("{}: too large", path.display()));
-        }
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Config::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {
@@ -676,6 +688,40 @@ mod tests {
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn sr_21_files_muster_acts_on_are_checked_as_opened() {
+        let dir = std::env::temp_dir().join(format!("muster-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let uid = rustix::process::getuid().as_raw();
+        assert_eq!(read_own_or_missing(&dir.join("none"), uid), Ok(None));
+        assert!(read_own(&dir.join("none"), uid).is_err());
+        assert!(read_own(&dir, uid).is_err());
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            dir.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(read_own(&dir.join("pipe"), uid).is_err());
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        assert!(read_own(&dir.join("zero"), uid).is_err());
+        std::fs::write(dir.join("big"), vec![b'a'; (MAX_OWN_FILE + 1) as usize]).unwrap();
+        std::fs::set_permissions(dir.join("big"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            read_own(&dir.join("big"), uid)
+                .unwrap_err()
+                .contains("too large")
+        );
+        std::fs::write(dir.join("ok"), "x = 1\n").unwrap();
+        std::fs::set_permissions(dir.join("ok"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_own(&dir.join("ok"), uid).unwrap(), "x = 1\n");
+        assert!(read_own(&dir.join("ok"), uid + 1).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

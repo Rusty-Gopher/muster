@@ -277,11 +277,24 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
         .ok_or("set EDITOR to use this")?;
     let mut program: Vec<String> = editor.split_whitespace().map(String::from).collect();
+    // The socket's own name keeps sessions apart; creation fails rather than reuse a file.
+    let stem = sh
+        .sock
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default");
     let path = sh.sock.with_file_name(format!(
-        "scrollback-{}.txt",
-        sh.next_pane.load(Ordering::SeqCst)
+        "{stem}-scrollback-{}-{}.txt",
+        std::process::id(),
+        sh.next_pane.fetch_add(1, Ordering::SeqCst)
     ));
-    write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     program.push(path.display().to_string());
     let launch = Launch {
         program: Some(program),
@@ -297,6 +310,9 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
 }
 
 fn open_workspace(sh: &Arc<Shared>, st: &mut State, name: &str) -> Result<String, String> {
+    if !valid_name(name) {
+        return Err("not a workspace name".into());
+    }
     let path = Config::path()
         .ok_or("HOME is not set")?
         .with_file_name("workspaces")

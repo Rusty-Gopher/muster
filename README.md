@@ -3,8 +3,8 @@
 A terminal multiplexer for running Claude Code, for Linux. See
 `docs/REQUIREMENTS.md` for what it promises and what it does not.
 
-State: milestone M4. Tabs, workspaces, split panes, sidebar, Claude Code status
-marks, SSH host picker with reconnect, config, scrollback and copy mode.
+State: milestone M5. Everything planned for daily use is built; M6 (fuzz
+campaign, `muster doctor`, signed release) is not.
 
 ## Build and run
 
@@ -15,6 +15,13 @@ cargo build --release
 
 `muster ls` lists workspaces and tabs. `muster kill-server` stops everything.
 `exit` in the last shell also stops the server.
+
+`muster -s work` uses a separate session named `work`, with its own tabs.
+
+If the server is killed or the machine restarts, the next `muster` opens the
+same workspaces and tabs in the same directories. SSH tabs come back
+disconnected and wait for `r`. Programs are not restored. Stopping muster on
+purpose forgets the layout.
 
 ## Keys
 
@@ -33,6 +40,8 @@ The prefix is `ctrl+b`. `ctrl+b ?` shows this list with your own bindings.
 | `h j k l` | focus pane left, down, up, right | `tab` | next pane |
 | `z` | zoom pane, and back | `r` | resize: `h j k l` move the border |
 | `o` | go to the next session waiting for you | `s` | open an SSH host in a new tab |
+| `H J K L` | swap with the pane in that direction | `P` | rename pane |
+| `g` | go to any workspace, tab or pane | `e` | open the scrollback in `$EDITOR` |
 
 `ctrl+b ctrl+b` sends a real `ctrl+b` to the program.
 
@@ -40,8 +49,11 @@ Copy mode: move with `h j k l`, arrows or page keys; `g` and `G` jump to the
 ends; `/` searches, `n` and `N` step through matches; `v` starts a selection,
 `y` copies it; `q` leaves.
 
-The mouse wheel scrolls back. A click in the sidebar selects a tab. To select
-text with the mouse as before, hold Shift, or set `mouse = false`.
+Mouse: the wheel scrolls back; a click selects a tab in the sidebar or focuses
+a pane; dragging a border resizes; dragging inside a pane selects text and
+copies it when you let go. Ctrl+click on a web link shows the whole address
+and opens it only if you press `y`. Hold Shift to use the terminal's own
+selection instead, or set `mouse = false`.
 
 ## Claude Code status
 
@@ -76,6 +88,22 @@ host is shown in red with `PROD` in the sidebar, the status bar and on the
 pane itself. Programs on a remote host cannot set your clipboard unless you
 allow it for that host.
 
+## Workspace files
+
+`muster open api` reads `~/.config/muster/workspaces/api.toml` and opens it as
+a workspace. Like the config, the file must be your own.
+
+```toml
+name = "API work"
+
+[[tab]]
+name = "code"
+dir = "~/src/api"
+
+[[tab]]
+host = "web1"
+```
+
 ## Config
 
 `~/.config/muster/config.toml`. It must be your own file and not writable by
@@ -109,8 +137,9 @@ production = true
 clipboard = false                       # default; true lets it set the clipboard
 ```
 
-Other top-level keys: `bell = false` silences the waiting bell, and
-`ssh = "/path/to/ssh"` picks the SSH program.
+Other top-level keys: `bell = false` silences the waiting bell,
+`ssh = "/path/to/ssh"` picks the SSH program, and
+`opener = ["/usr/bin/xdg-open"]` picks what opens web links.
 
 Action names for `[keys]`: `help`, `detach`, `new_tab`, `close_tab`,
 `next_tab`, `prev_tab`, `rename_tab`, `move_tab_left`, `move_tab_right`,
@@ -118,9 +147,10 @@ Action names for `[keys]`: `help`, `detach`, `new_tab`, `close_tab`,
 `rename_workspace`, `close_workspace`, `reload_config`, `split_right`,
 `split_down`, `focus_left`, `focus_down`, `focus_up`, `focus_right`,
 `next_pane`, `prev_pane`, `close_pane`, `zoom`, `resize_mode`, `jump_blocked`,
-`host_picker`.
+`host_picker`, `swap_left`, `swap_down`, `swap_up`, `swap_right`,
+`rename_pane`, `goto`, `edit_scrollback`.
 
-The server log is `$XDG_RUNTIME_DIR/muster/server.log`. It never contains pane
+The server log is `$XDG_RUNTIME_DIR/muster/default.log` (one per session). It never contains pane
 content or keystrokes.
 
 ## Checks
