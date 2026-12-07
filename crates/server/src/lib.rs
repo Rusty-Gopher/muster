@@ -15,7 +15,9 @@ pub mod state;
 use compose::compose;
 use config::Config;
 use input::Input;
-use muster_proto::{Cell, ClientMsg, Frame, Hello, ServerMsg, VERSION, read_body, socket_path};
+use muster_proto::{
+    Cell, ClientMsg, Frame, Hello, ServerMsg, VERSION, read_body, session_socket, valid_name,
+};
 use muster_term::{Palette, Pane, Status};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::DumpableBehavior;
@@ -24,7 +26,7 @@ use rustix::termios::{Winsize, tcsetwinsize};
 use state::{Effect, Launch, PaneRt, State};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -98,6 +100,8 @@ struct Shared {
     next_pane: AtomicU64,
     uid: u32,
     clipboard: Arc<clipboard::Clipboard>,
+    /// Where the layout is saved; removed when the server ends on purpose (FR-3).
+    layout: Option<PathBuf>,
     sock: PathBuf,
     _lock: File,
 }
@@ -114,6 +118,9 @@ impl Shared {
             c.close();
         }
         let _ = fs::remove_file(&self.sock);
+        if let Some(p) = &self.layout {
+            let _ = fs::remove_file(p);
+        }
         std::process::exit(0)
     }
 }
@@ -230,7 +237,82 @@ fn load_config(uid: u32) -> Result<Config, String> {
     }
 }
 
-pub fn run() -> Result<(), String> {
+fn layout_path(session: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            Some(
+                PathBuf::from(std::env::var_os("HOME")?)
+                    .join(".local")
+                    .join("state"),
+            )
+        })?;
+    Some(base.join("muster").join(format!("{session}.layout.toml")))
+}
+
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?
+        .write_all(text.as_bytes())?;
+    fs::rename(&tmp, path)
+}
+
+/// Opens the focused pane's scrollback in the user's editor, from a private file that is removed afterwards.
+fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
+    let text = st.scrollback_text().ok_or("there is no pane")?;
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+        .ok_or("set EDITOR to use this")?;
+    let mut program: Vec<String> = editor.split_whitespace().map(String::from).collect();
+    let path = sh.sock.with_file_name(format!(
+        "scrollback-{}.txt",
+        sh.next_pane.load(Ordering::SeqCst)
+    ));
+    write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    program.push(path.display().to_string());
+    let launch = Launch {
+        program: Some(program),
+        cleanup: Some(path.clone()),
+        ..Launch::default()
+    };
+    st.open_tab(launch, Some("scrollback".into()), &mut |st, l| {
+        spawn_pane(sh, st, l)
+    })
+    .inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })
+}
+
+fn open_workspace(sh: &Arc<Shared>, st: &mut State, name: &str) -> Result<String, String> {
+    let path = Config::path()
+        .ok_or("HOME is not set")?
+        .with_file_name("workspaces")
+        .join(format!("{name}.toml"));
+    let text = config::read_own(&path, sh.uid)?;
+    let (title, tabs) =
+        config::parse_workspace(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let title = title.unwrap_or_else(|| name.to_string());
+    let count = st.add_workspace(&title, &tabs, false, &mut |st, l| spawn_pane(sh, st, l))?;
+    Ok(format!("opened {title} with {count} tabs"))
+}
+
+pub fn run(session: &str) -> Result<(), String> {
+    if !valid_name(session) {
+        return Err("not a session name".into());
+    }
     let uid = rustix::process::getuid();
     if uid.is_root() {
         return Err("muster does not run as root".into());
@@ -254,9 +336,9 @@ pub fn run() -> Result<(), String> {
         .filter(|p| p.is_absolute())
         .ok_or("XDG_RUNTIME_DIR is not set")?;
     let dir = prepare_dir(&runtime, uid.as_raw())?;
-    let sock = socket_path(&runtime);
+    let sock = session_socket(&runtime, session);
     // Held for the server's life, so two starting servers cannot remove each other's socket.
-    let lock = File::create(dir.join("lock")).map_err(|e| e.to_string())?;
+    let lock = File::create(dir.join(format!("{session}.lock"))).map_err(|e| e.to_string())?;
     if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
         return Err("a server is already running".into());
     }
@@ -287,6 +369,7 @@ pub fn run() -> Result<(), String> {
         next_pane: AtomicU64::new(1),
         uid: uid.as_raw(),
         clipboard: clipboard::Clipboard::start(),
+        layout: layout_path(session),
         sock,
         _lock: lock,
     });
@@ -300,6 +383,19 @@ pub fn run() -> Result<(), String> {
                     g.dirty = true;
                     drop(g);
                     sh.wake.notify_all();
+                }
+            }
+        });
+    }
+    if let Some(path) = sh.layout.clone() {
+        let sh = sh.clone();
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let text = sh.lock().state.layout_text();
+                if !text.is_empty() && text != last && write_private(&path, &text).is_ok() {
+                    last = text;
                 }
             }
         });
@@ -329,6 +425,27 @@ pub fn run() -> Result<(), String> {
 
 fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt> {
     let (cols, rows) = (st.area().w, st.area().h);
+    if launch.dormant {
+        let master = std::os::fd::OwnedFd::from(File::open("/dev/null")?);
+        let (input, _) = sync_channel(1);
+        let id = sh.next_pane.fetch_add(1, Ordering::SeqCst);
+        let term = Pane::new(cols, rows, st.config.scrollback);
+        return Ok(PaneRt {
+            id,
+            term,
+            master,
+            input,
+            title: String::new(),
+            pid: 0,
+            alive: Arc::new(AtomicBool::new(false)),
+            status: Status::Unknown,
+            host: launch.host,
+            dead: true,
+            active: false,
+            last_output: Instant::now(),
+            name: None,
+        });
+    }
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
     grantpt(&master)?;
     unlockpt(&master)?;
@@ -353,13 +470,16 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
         .unwrap_or_else(|| "/bin/sh".into());
     // /proc/self/exe still names the running binary after an upgrade replaces the file.
     let mut cmd = Command::new("/proc/self/exe");
-    match &launch.host {
-        Some(host) => {
+    match (&launch.host, &launch.program) {
+        (None, Some(program)) => {
+            cmd.arg("__pane").arg("exec").args(program);
+        }
+        (Some(host), _) => {
             let args = ssh::command(&st.config.ssh, host)
                 .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
             cmd.arg("__pane").arg("exec").args(args);
         }
-        None => {
+        (None, None) => {
             cmd.arg("__pane").arg("shell").arg(&shell);
         }
     }
@@ -378,7 +498,12 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
         .env("COLORTERM", "truecolor")
         .env("MUSTER", "1");
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(dir) = launch.cwd.clone().or(home).filter(|p| p.is_dir()) {
+    if let Some(dir) = launch
+        .cwd
+        .clone()
+        .filter(|p| p.is_dir())
+        .or(home.filter(|p| p.is_dir()))
+    {
         cmd.current_dir(dir);
     }
     // Held across the spawn so the reaper cannot collect the shell before it is registered.
@@ -406,6 +531,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     let mut reader = File::from(master.try_clone()?);
     let replies = input.clone();
     let sh = sh.clone();
+    let cleanup = launch.cleanup.clone();
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 65536];
         loop {
@@ -442,6 +568,9 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             }
         }
         drop((reader, replies));
+        if let Some(file) = &cleanup {
+            let _ = fs::remove_file(file);
+        }
         let mut g = sh.lock();
         let empty = !g.state.pane_died(id) && g.state.remove_pane(id);
         g.dirty = true;
@@ -506,6 +635,20 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     };
     st.env = hello.env.clone();
     st.awaiting_key = false;
+    let saved = sh
+        .layout
+        .as_ref()
+        .filter(|_| st.workspaces.is_empty())
+        .and_then(|p| config::read_own(p, sh.uid).ok())
+        .and_then(|t| config::parse_layout(&t).ok());
+    for (name, tabs) in saved.unwrap_or_default() {
+        if let Err(e) = st.add_workspace(&name, &tabs, true, &mut |st, l| spawn_pane(sh, st, l)) {
+            st.message = Some(format!("could not restore {name}: {e}"));
+        }
+    }
+    if !st.workspaces.is_empty() {
+        st.ws = 0;
+    }
     if let Err(e) = st.ensure_first(&mut |st, cwd| spawn_pane(sh, st, cwd)) {
         let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
         drop(g);
@@ -539,6 +682,20 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
         Some(ClientMsg::List) => {
             let text = sh.lock().state.listing();
             let _ = stream.write_all(&ServerMsg::Info(text).encode());
+            return;
+        }
+        Some(ClientMsg::Open { name, env }) => {
+            let mut g = sh.lock();
+            if g.state.env.is_empty() {
+                g.state.env = env;
+            }
+            let reply =
+                open_workspace(sh, &mut g.state, &name).unwrap_or_else(|e| format!("error: {e}"));
+            g.dirty = true;
+            g.full = true;
+            drop(g);
+            sh.wake.notify_all();
+            let _ = stream.write_all(&ServerMsg::Info(reply).encode());
             return;
         }
         _ => return,
@@ -603,7 +760,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                 continue;
             }
             Some(ClientMsg::KillServer) => sh.stop(),
-            Some(ClientMsg::List | ClientMsg::Hello(_)) => break,
+            Some(ClientMsg::List | ClientMsg::Hello(_) | ClientMsg::Open { .. }) => break,
         };
         let effects = {
             let mut g = sh.lock();
@@ -637,7 +794,13 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     g.full = true;
                 }
                 Effect::Copy(text) => send_to_clipboard(sh, text),
-                Effect::EditScrollback => {}
+                Effect::EditScrollback => {
+                    let mut g = sh.lock();
+                    if let Err(e) = edit_scrollback(sh, &mut g.state) {
+                        g.state.message = Some(e);
+                    }
+                    g.full = true;
+                }
             }
         }
         sh.wake.notify_all();

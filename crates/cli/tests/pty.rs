@@ -47,6 +47,9 @@ fn spawn(d: &PathBuf) -> Child {
         .env("XDG_RUNTIME_DIR", d)
         .env("HOME", d)
         .env("XDG_CONFIG_HOME", d)
+        .env("XDG_STATE_HOME", d.join("state"))
+        .env("EDITOR", d.join("fake-editor"))
+        .env_remove("VISUAL")
         .env("SHELL", "/bin/bash")
         .env("KITTY_WINDOW_ID", "7")
         .env("TERM_PROGRAM", "outer")
@@ -1140,4 +1143,210 @@ fn fr_08_dragging_a_border_resizes_and_dragging_in_a_pane_copies() {
     ));
     assert_eq!(wait_file(&d.join("clip")), "pick-this");
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+fn muster(d: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .args(args)
+        .env("XDG_RUNTIME_DIR", d)
+        .env("XDG_CONFIG_HOME", d)
+        .env("XDG_STATE_HOME", d.join("state"))
+        .env("HOME", d)
+        .env("SHELL", "/bin/bash")
+        .env_remove("MUSTER")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+    )
+}
+
+#[test]
+fn fr_02_named_sessions_do_not_see_each_other() {
+    let s = server("fr02");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("T");
+    a.keys("only-in-default\r");
+    a.wait_bar("only-in-default");
+    let (ok, out) = muster(&s.dir, &["-s", "work", "ls"]);
+    assert!(!ok && out.contains("no server"), "{out}");
+    let mut other = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .args(["__server", "work"])
+        .env("XDG_RUNTIME_DIR", &s.dir)
+        .env("XDG_CONFIG_HOME", &s.dir)
+        .env("XDG_STATE_HOME", s.dir.join("state"))
+        .env("HOME", &s.dir)
+        .env("SHELL", "/bin/bash")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let sock = muster_proto::session_socket(&s.dir, "work");
+    while UnixStream::connect(&sock).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut stream = UnixStream::connect(&sock).unwrap();
+    stream
+        .write_all(&ClientMsg::Hello(hello(80, 24)).encode())
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        muster(&s.dir, &["-s", "work", "ls"]).1.trim(),
+        "main (current)\n  1 shell *"
+    );
+    assert_eq!(
+        muster(&s.dir, &["ls"]).1.trim(),
+        "main (current)\n  1 only-in-default *"
+    );
+    for bad in ["../x", "A", "a/b", ""] {
+        assert!(!muster(&s.dir, &["-s", bad, "ls"]).0, "{bad:?}");
+    }
+    assert!(muster(&s.dir, &["-s", "work", "kill-server"]).0);
+    assert!(other.wait().unwrap().success());
+    assert_eq!(a.value("echo still"), "still");
+}
+
+#[test]
+fn fr_20_open_creates_the_tabs_of_a_workspace_file() {
+    let s = ssh_server("fr20", "");
+    let sub = s.dir.join("src dir");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(s.dir.join("muster/workspaces")).unwrap();
+    let file = s.dir.join("muster/workspaces/api.toml");
+    std::fs::write(&file, format!("name = \"API work\"\n[[tab]]\nname = \"code\"\ndir = \"{}\"\n[[tab]]\nhost = \"web1\"\n", sub.display())).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut a = attach(&s, hello(100, 30));
+    a.settle();
+    let (ok, out) = muster(&s.dir, &["open", "api"]);
+    assert!(ok && out.contains("opened API work with 2 tabs"), "{out}");
+    a.wait_bar("API work");
+    assert_eq!(
+        list(&s),
+        "main\n  1 shell *\nAPI work (current)\n  1 code *\n  2 web1\n"
+    );
+    assert_eq!(a.value("pwd"), sub.display().to_string());
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("ssh-args")).unwrap(),
+        "-- web1\n"
+    );
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let (ok, out) = muster(&s.dir, &["open", "api"]);
+    assert!(
+        !ok && out.contains("not writable by group or others"),
+        "{out}"
+    );
+    for (name, why) in [
+        ("missing", "No such file"),
+        ("../api", "lower-case"),
+        ("API", "lower-case"),
+    ] {
+        let (ok, out) = muster(&s.dir, &["open", name]);
+        assert!(!ok && out.contains(why), "{name}: {out}");
+    }
+    assert_eq!(list(&s).lines().count(), 5);
+}
+
+#[test]
+fn fr_03_layout_comes_back_after_the_server_is_killed_and_not_after_a_clean_exit() {
+    let mut s = ssh_server("fr03", "");
+    let sub = s.dir.join("project");
+    std::fs::create_dir_all(&sub).unwrap();
+    let layout = s.dir.join("state/muster/default.layout.toml");
+    {
+        let mut a = attach(&s, hello(100, 30));
+        a.keys(&format!("cd '{}'\r", sub.display()));
+        a.prefix("T");
+        a.keys("work \"tab\"\r");
+        a.wait_bar("work \"tab\"");
+        a.prefix("s");
+        a.wait_for("ssh to:");
+        a.keys("web\r");
+        a.wait_for("FAKE-SSH");
+        a.prefix("N");
+        a.keys("second\r");
+        a.wait_bar("second ");
+        let start = Instant::now();
+        while !std::fs::read_to_string(&layout)
+            .is_ok_and(|t| t.contains("second") && t.contains("project"))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "layout never saved"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(
+            std::fs::metadata(&layout).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(layout.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    let _ = std::fs::remove_file(socket_path(&s.dir));
+    std::fs::write(s.dir.join("ssh-args"), "").unwrap();
+    s.child = spawn(&s.dir);
+    while UnixStream::connect(socket_path(&s.dir)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut b = attach(&s, hello(100, 30));
+    b.wait_bar("main ");
+    assert_eq!(
+        list(&s),
+        "main (current)\n  1 work \"tab\" *\n  2 web1 [disconnected]\nsecond\n  1 shell *\n"
+    );
+    assert_eq!(b.value("pwd"), sub.display().to_string());
+    assert_eq!(std::fs::read_to_string(s.dir.join("ssh-args")).unwrap(), "");
+    b.prefix("2");
+    b.wait_for("disconnected from web1");
+    b.keys("r");
+    b.wait_for("FAKE-SSH 2 args: -- web1");
+
+    b.prefix("D");
+    b.prefix("D");
+    assert_eq!(b.wait_end(), ServerMsg::Exited);
+    s.child.wait().unwrap();
+    assert!(!layout.exists());
+}
+
+#[test]
+fn fr_26_scrollback_opens_in_the_editor_from_a_private_file_that_is_removed() {
+    let s = server("fr26");
+    let editor = s.dir.join("fake-editor");
+    std::fs::write(&editor, "#!/bin/sh\ncp \"$1\" \"$HOME/seen\"\nstat -c %a \"$1\" > \"$HOME/mode\"\necho \"$1\" > \"$HOME/path\"\necho EDITOR-OPEN\nread line\n").unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'history-%g' 1 60\r");
+    a.wait_for("history-60");
+    a.prefix("e");
+    a.wait_for("EDITOR-OPEN");
+    a.wait_bar("2 scrollback");
+    let seen = std::fs::read_to_string(s.dir.join("seen")).unwrap();
+    assert!(
+        seen.contains("history-1\nhistory-2\n") && seen.contains("history-60"),
+        "{seen}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("mode")).unwrap().trim(),
+        "600"
+    );
+    let path = std::fs::read_to_string(s.dir.join("path")).unwrap();
+    assert!(
+        path.starts_with(s.dir.join("muster").to_str().unwrap())
+            && std::path::Path::new(path.trim()).exists()
+    );
+    a.keys("\r");
+    a.wait_for("history-60");
+    a.settle();
+    assert!(!std::path::Path::new(path.trim()).exists());
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n");
 }

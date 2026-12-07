@@ -1,6 +1,6 @@
 //! Workspaces, tabs, panes and what each key does. No sockets or threads here.
 
-use crate::config::{ACTIONS, Action, Config};
+use crate::config::{ACTIONS, Action, Config, TabSpec, quote};
 use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Token};
 use crate::keys::{self, Key};
@@ -49,6 +49,12 @@ pub struct PaneRt {
 pub struct Launch {
     pub cwd: Option<PathBuf>,
     pub host: Option<String>,
+    /// A program to run instead of the shell, with its arguments.
+    pub program: Option<Vec<String>>,
+    /// A file to delete when the program ends.
+    pub cleanup: Option<PathBuf>,
+    /// Make the pane without starting anything; it waits for a reconnect (FR-3).
+    pub dormant: bool,
 }
 
 impl PaneRt {
@@ -559,7 +565,13 @@ impl State {
         let Some((old, host)) = self.focused().map(|p| (p.id, p.host.clone())) else {
             return;
         };
-        match spawn(self, Launch { cwd: None, host }) {
+        match spawn(
+            self,
+            Launch {
+                host,
+                ..Launch::default()
+            },
+        ) {
             Ok(new) => {
                 if let Some(t) = self.tab_mut() {
                     t.tree.replace(old, new.id);
@@ -582,8 +594,8 @@ impl State {
         match spawn(
             self,
             Launch {
-                cwd: None,
                 host: Some(host),
+                ..Launch::default()
             },
         ) {
             Ok(pane) => {
@@ -953,7 +965,13 @@ impl State {
             return;
         }
         let cwd = self.focused().and_then(PaneRt::cwd);
-        match spawn(self, Launch { cwd, host: None }) {
+        match spawn(
+            self,
+            Launch {
+                cwd,
+                ..Launch::default()
+            },
+        ) {
             Ok(pane) => {
                 if let Some(t) = self.tab_mut() {
                     t.tree.split(t.focus, side_by_side, pane.id);
@@ -964,6 +982,115 @@ impl State {
             }
             Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
         }
+    }
+
+    /// Opens a new tab after the current one.
+    pub fn open_tab(
+        &mut self,
+        launch: Launch,
+        name: Option<String>,
+        spawn: Spawn,
+    ) -> Result<(), String> {
+        let Some(w) = self.workspaces.get(self.ws) else {
+            return Err("there is no workspace".into());
+        };
+        if w.tabs.len() >= MAX_TABS {
+            return Err(format!("a workspace holds at most {MAX_TABS} tabs"));
+        }
+        let at = w.active + 1;
+        let pane = spawn(self, launch).map_err(|e| e.to_string())?;
+        let mut tab = Tab::new(pane);
+        tab.name = name;
+        let w = &mut self.workspaces[self.ws];
+        w.tabs.insert(at, tab);
+        w.active = at;
+        self.relayout();
+        Ok(())
+    }
+
+    /// Adds a workspace with the given tabs and shows it. With `dormant`, SSH tabs wait for a reconnect.
+    pub fn add_workspace(
+        &mut self,
+        name: &str,
+        tabs: &[TabSpec],
+        dormant: bool,
+        spawn: Spawn,
+    ) -> Result<usize, String> {
+        let mut made: Vec<Tab> = Vec::new();
+        for spec in tabs.iter().take(MAX_TABS) {
+            let launch = Launch {
+                cwd: spec.dir.clone(),
+                host: spec.host.clone(),
+                dormant: dormant && spec.host.is_some(),
+                ..Launch::default()
+            };
+            match spawn(self, launch) {
+                Ok(pane) => {
+                    let mut tab = Tab::new(pane);
+                    tab.name = spec.name.clone();
+                    made.push(tab);
+                }
+                Err(e) => {
+                    made.iter()
+                        .flat_map(|t| t.panes.iter())
+                        .for_each(PaneRt::hang_up);
+                    return Err(format!("cannot start a tab: {e}"));
+                }
+            }
+        }
+        if made.is_empty() {
+            return Err("no tabs".into());
+        }
+        let count = made.len();
+        let name = Some(clean_label(name))
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| format!("ws {}", self.workspaces.len() + 1));
+        self.workspaces.push(Workspace {
+            name,
+            tabs: made,
+            active: 0,
+        });
+        self.ws = self.workspaces.len() - 1;
+        self.relayout();
+        Ok(count)
+    }
+
+    /// The focused pane's whole scrollback and screen as text (FR-26).
+    pub fn scrollback_text(&self) -> Option<String> {
+        let p = self.focused()?;
+        let (top, bottom) = (-(p.term.history() as i32), p.term.size().1 as i32 - 1);
+        Some(
+            crate::copy::text(&p.term, (top, 0), (bottom, usize::MAX / 2))
+                .trim_end()
+                .to_string()
+                + "\n",
+        )
+    }
+
+    /// What is needed to open the same tabs again: names, directories, hosts (FR-3).
+    pub fn layout_text(&self) -> String {
+        let mut out = String::new();
+        for w in &self.workspaces {
+            out.push_str(&format!("[[workspace]]\nname = {}\n", quote(&w.name)));
+            for t in &w.tabs {
+                out.push_str("[[workspace.tab]]\n");
+                if let Some(n) = &t.name {
+                    out.push_str(&format!("name = {}\n", quote(n)));
+                }
+                match t.pane(t.focus) {
+                    Some(PaneRt { host: Some(h), .. }) => {
+                        out.push_str(&format!("host = {}\n", quote(h)))
+                    }
+                    Some(p) => {
+                        if let Some(dir) = p.cwd().and_then(|d| d.to_str().map(String::from)) {
+                            out.push_str(&format!("dir = {}\n", quote(&dir)));
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        out
     }
 
     /// Every pane as a line for the go-to picker, narrowed by a fuzzy filter (FR-25).
@@ -1094,7 +1221,13 @@ impl State {
             }
             Action::NewTab => {
                 let cwd = self.focused().and_then(PaneRt::cwd);
-                match spawn(self, Launch { cwd, host: None }) {
+                match spawn(
+                    self,
+                    Launch {
+                        cwd,
+                        ..Launch::default()
+                    },
+                ) {
                     Ok(pane) => {
                         let w = &mut self.workspaces[wi];
                         w.tabs.insert(active + 1, Tab::new(pane));

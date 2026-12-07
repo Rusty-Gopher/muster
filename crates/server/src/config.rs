@@ -6,6 +6,17 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
+const MAX_SPEC_TABS: usize = 64;
+const MAX_SPEC_SPACES: usize = 32;
+
+/// One tab in a workspace file or in the saved layout (FR-3, FR-20).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct TabSpec {
+    pub name: Option<String>,
+    pub dir: Option<PathBuf>,
+    pub host: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Detach,
@@ -247,6 +258,133 @@ impl Default for Config {
             hosts: Vec::new(),
         }
     }
+}
+
+fn home_path(s: &str) -> Result<PathBuf, String> {
+    let home = || {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "HOME is not set".to_string())
+    };
+    let path = match s {
+        "~" => home()?,
+        _ => match s.strip_prefix("~/") {
+            Some(rest) => home()?.join(rest),
+            None => PathBuf::from(s),
+        },
+    };
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(format!("dir: {s}: must start with / or ~"))
+    }
+}
+
+fn tab_specs(v: Option<&Value>) -> Result<Vec<TabSpec>, String> {
+    let Some(Value::Array(items)) = v else {
+        return Err("needs at least one [[tab]]".into());
+    };
+    if items.is_empty() || items.len() > MAX_SPEC_TABS {
+        return Err(format!("needs 1 to {MAX_SPEC_TABS} tabs"));
+    }
+    let mut out = Vec::new();
+    for item in items {
+        let Value::Table(t) = item else {
+            return Err("tab must be a table".into());
+        };
+        let mut spec = TabSpec::default();
+        for (k, v) in t {
+            match (k.as_str(), v) {
+                ("name", Value::String(s)) => {
+                    spec.name = Some(muster_term::clean_label(s)).filter(|n| !n.is_empty())
+                }
+                ("dir", Value::String(s)) => spec.dir = Some(home_path(s)?),
+                ("host", Value::String(s)) if crate::ssh::valid_host(s) => {
+                    spec.host = Some(s.clone())
+                }
+                _ => return Err(format!("tab: {k}: unknown key or wrong value")),
+            }
+        }
+        out.push(spec);
+    }
+    Ok(out)
+}
+
+fn toml_error(text: &str, e: toml::de::Error) -> String {
+    let line = e.span().map_or(0, |s| {
+        text[..s.start.min(text.len())].matches('\n').count() + 1
+    });
+    format!("line {line}: {}", e.message())
+}
+
+/// A workspace file: an optional `name` and a list of `[[tab]]`.
+pub fn parse_workspace(text: &str) -> Result<(Option<String>, Vec<TabSpec>), String> {
+    let table: Table = text.parse().map_err(|e| toml_error(text, e))?;
+    let mut name = None;
+    for (k, v) in &table {
+        match (k.as_str(), v) {
+            ("name", Value::String(s)) => {
+                name = Some(muster_term::clean_label(s)).filter(|n| !n.is_empty())
+            }
+            ("tab", _) => {}
+            _ => return Err(format!("{k}: unknown key or wrong value")),
+        }
+    }
+    Ok((name, tab_specs(table.get("tab"))?))
+}
+
+/// The saved layout: a list of `[[workspace]]`, each with a name and tabs.
+pub fn parse_layout(text: &str) -> Result<Vec<(String, Vec<TabSpec>)>, String> {
+    let table: Table = text.parse().map_err(|e| toml_error(text, e))?;
+    let Some(Value::Array(spaces)) = table.get("workspace") else {
+        return Err("no workspace".into());
+    };
+    let mut out = Vec::new();
+    for space in spaces.iter().take(MAX_SPEC_SPACES) {
+        let Value::Table(t) = space else {
+            return Err("workspace must be a table".into());
+        };
+        let name = t
+            .get("name")
+            .and_then(Value::as_str)
+            .map(muster_term::clean_label)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "main".into());
+        out.push((name, tab_specs(t.get("tab"))?));
+    }
+    Ok(out)
+}
+
+/// Writes a string the way TOML reads it back.
+pub fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Reads a file muster will act on. It must be the user's own and not writable by others (SR-21).
+pub fn read_own(path: &Path, uid: u32) -> Result<String, String> {
+    let md = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if md.uid() != uid || md.mode() & 0o022 != 0 || !md.is_file() {
+        return Err(format!(
+            "{}: must be your own file, not writable by group or others",
+            path.display()
+        ));
+    }
+    if md.len() > 1 << 20 {
+        return Err(format!("{}: too large", path.display()));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
@@ -528,6 +666,67 @@ mod tests {
         ] {
             assert!(Config::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn fr_20_workspace_files_are_read_and_bad_ones_refused() {
+        let (name, tabs) = parse_workspace("name = \"api\"\n[[tab]]\nname = \"edit\"\ndir = \"/srv/api\"\n[[tab]]\nhost = \"web1\"\n").unwrap();
+        assert_eq!(name.as_deref(), Some("api"));
+        assert_eq!(
+            tabs,
+            vec![
+                TabSpec {
+                    name: Some("edit".into()),
+                    dir: Some("/srv/api".into()),
+                    host: None
+                },
+                TabSpec {
+                    name: None,
+                    dir: None,
+                    host: Some("web1".into())
+                }
+            ]
+        );
+        for bad in [
+            "",
+            "name = \"x\"\n",
+            "[[tab]]\nhost = \"-oProxyCommand=x\"\n",
+            "[[tab]]\ncommand = \"rm -rf ~\"\n",
+            "[[tab]]\ndir = \"relative\"\n",
+            "run = \"x\"\n[[tab]]\n",
+            "tab = 3\n",
+            "[[tab]]\nname = \n",
+        ] {
+            assert!(parse_workspace(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_workspace(&"[[tab]]\n".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn fr_03_layout_text_round_trips_awkward_names() {
+        let name = "we\"ird \\ name\twith\nbreak";
+        let text = format!(
+            "[[workspace]]\nname = {}\n[[workspace.tab]]\ndir = {}\n",
+            quote("main"),
+            quote(name)
+        );
+        assert!(parse_layout(&text).is_err());
+        let text = format!(
+            "[[workspace]]\nname = {}\n[[workspace.tab]]\nname = {}\ndir = {}\n",
+            quote(name),
+            quote("t"),
+            quote("/tmp/a \"b\"\n")
+        );
+        let spaces = parse_layout(&text).unwrap();
+        assert_eq!(spaces[0].0, "we\"ird \\ namewithbreak");
+        assert_eq!(
+            spaces[0].1[0].dir.as_deref(),
+            Some(Path::new("/tmp/a \"b\"\n"))
+        );
+        assert!(
+            parse_layout("x = 1\n").is_err()
+                && parse_layout("[[workspace]]\nname = \"a\"\n").is_err()
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 mod json;
 mod setup;
 
-use muster_proto::{ClientMsg, ServerMsg, read_body, socket_path};
+use muster_proto::{ClientMsg, ServerMsg, read_body, session_socket, valid_name};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -18,6 +18,8 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
+  muster -s NAME ...   use the named session instead of the default one
   muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
   muster kill-server   stop the server and every pane
   muster --version
@@ -26,17 +28,48 @@ Usage:
 Keys: ctrl+b ? lists every key. ctrl+b q detaches.
 Config: ~/.config/muster/config.toml";
 
-fn sock() -> Result<PathBuf, String> {
+fn sock(session: &str) -> Result<PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("XDG_RUNTIME_DIR is not set")?;
-    Ok(socket_path(&dir))
+    Ok(session_socket(&dir, session))
 }
 
-fn start_server() -> Result<UnixStream, String> {
-    let path = sock()?;
-    let log = path.with_file_name("server.log");
+fn open(session: &str, name: &str) -> Result<String, String> {
+    if !valid_name(name) {
+        return Err("a workspace name is lower-case letters, digits, dash and underscore".into());
+    }
+    let mut s = match UnixStream::connect(sock(session)?) {
+        Ok(s) => s,
+        Err(_) => start_server(session)?,
+    };
+    let env = ["SSH_AUTH_SOCK", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]
+        .iter()
+        .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
+        .collect();
+    s.write_all(
+        &ClientMsg::Open {
+            name: name.into(),
+            env,
+        }
+        .encode(),
+    )
+    .map_err(|e| e.to_string())?;
+    match read_body(&mut s)
+        .ok()
+        .and_then(|b| ServerMsg::decode(&b).ok())
+    {
+        Some(ServerMsg::Info(text)) => text
+            .strip_prefix("error: ")
+            .map_or(Ok(text.clone()), |e| Err(e.to_string())),
+        _ => Err("the server did not answer".into()),
+    }
+}
+
+fn start_server(session: &str) -> Result<UnixStream, String> {
+    let path = sock(session)?;
+    let log = path.with_extension("log");
     if let Some(dir) = path.parent() {
         let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
     }
@@ -48,7 +81,7 @@ fn start_server() -> Result<UnixStream, String> {
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
     let mut child = Command::new("/proc/self/exe")
-        .arg("__server")
+        .args(["__server", session])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(err)
@@ -71,20 +104,21 @@ fn start_server() -> Result<UnixStream, String> {
     Err("the server did not start in time".into())
 }
 
-fn attach(start: bool) -> Result<String, String> {
+fn attach(session: &str, start: bool) -> Result<String, String> {
     if std::env::var_os("MUSTER").is_some() {
         return Err("already inside muster".into());
     }
-    let stream = match UnixStream::connect(sock()?) {
+    let stream = match UnixStream::connect(sock(session)?) {
         Ok(s) => s,
-        Err(_) if start => start_server()?,
+        Err(_) if start => start_server(session)?,
         Err(_) => return Err("no server is running".into()),
     };
     muster_client::attach(stream)
 }
 
-fn list() -> Result<String, String> {
-    let mut s = UnixStream::connect(sock()?).map_err(|_| "no server is running".to_string())?;
+fn list(session: &str) -> Result<String, String> {
+    let mut s =
+        UnixStream::connect(sock(session)?).map_err(|_| "no server is running".to_string())?;
     s.write_all(&ClientMsg::List.encode())
         .map_err(|e| e.to_string())?;
     match read_body(&mut s)
@@ -112,7 +146,16 @@ fn fallback_shell(why: &str) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut session = "default";
+    if let ["-s" | "--session", name, ..] = args.as_slice() {
+        session = name;
+        args.drain(..2);
+    }
+    if !valid_name(session) {
+        eprintln!("muster: a session name is lower-case letters, digits, dash and underscore");
+        return ExitCode::FAILURE;
+    }
     let result = match args.as_slice() {
         ["__pane", "shell", shell] => Err(format!(
             "{shell}: {}",
@@ -123,21 +166,24 @@ fn main() -> ExitCode {
             program.first().unwrap_or(&""),
             muster_server::pane_helper(None, program)
         )),
-        ["__server"] => match muster_server::run() {
-            Ok(()) => Ok(String::new()),
-            Err(why) => {
-                eprintln!("{why}");
-                return ExitCode::FAILURE;
+        ["__server"] | ["__server", _] => {
+            match muster_server::run(args.get(1).copied().unwrap_or("default")) {
+                Ok(()) => Ok(String::new()),
+                Err(why) => {
+                    eprintln!("{why}");
+                    return ExitCode::FAILURE;
+                }
             }
-        },
-        [] => match attach(true) {
+        }
+        [] => match attach(session, true) {
             Ok(line) => Ok(line),
             Err(why) => return fallback_shell(&why),
         },
-        ["attach"] => attach(false),
-        ["ls"] => list(),
+        ["attach"] => attach(session, false),
+        ["open", name] => open(session, name),
+        ["ls"] => list(session),
         ["setup", "claude"] => setup::claude(&mut std::io::stdin().lock(), &mut std::io::stdout()),
-        ["kill-server"] => sock()
+        ["kill-server"] => sock(session)
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))
             .and_then(|mut s| {
                 s.write_all(&ClientMsg::KillServer.encode())

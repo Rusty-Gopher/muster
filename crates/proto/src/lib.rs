@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Protocol version; both sides must match (TR-20).
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Largest paste the server accepts (TR-10).
 pub const MAX_PASTE: usize = 16 << 20;
 /// Largest message body either side accepts.
@@ -137,6 +137,11 @@ pub enum ClientMsg {
     KillServer,
     /// Asks for a text listing of workspaces and tabs.
     List,
+    /// Opens the named workspace file; `env` is what its panes take from this client.
+    Open {
+        name: String,
+        env: Vec<(String, String)>,
+    },
 }
 
 /// Server to client.
@@ -164,9 +169,23 @@ impl std::fmt::Display for Invalid {
     }
 }
 
-/// The control socket path under `$XDG_RUNTIME_DIR` (SR-1).
+/// A session or workspace-file name: lower-case letters, digits, dash and underscore.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// The control socket of a named session under `$XDG_RUNTIME_DIR` (SR-1, FR-2).
+pub fn session_socket(runtime_dir: &Path, session: &str) -> PathBuf {
+    runtime_dir.join("muster").join(format!("{session}.sock"))
+}
+
+/// The control socket of the default session.
 pub fn socket_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("muster").join("default.sock")
+    session_socket(runtime_dir, "default")
 }
 
 /// Reads one length-prefixed message body.
@@ -310,6 +329,14 @@ impl ClientMsg {
             }),
             ClientMsg::KillServer => framed(6, |_| {}),
             ClientMsg::List => framed(7, |_| {}),
+            ClientMsg::Open { name, env } => framed(8, |v| {
+                put_bytes(v, name.as_bytes());
+                v.push(env.len() as u8);
+                for (k, val) in env {
+                    put_bytes(v, k.as_bytes());
+                    put_bytes(v, val.as_bytes());
+                }
+            }),
         }
     }
 
@@ -368,6 +395,28 @@ impl ClientMsg {
             }
             6 => ClientMsg::KillServer,
             7 => ClientMsg::List,
+            8 => {
+                let name = r.string(32)?;
+                if !valid_name(&name) {
+                    return Err(Invalid("bad name"));
+                }
+                let n = r.u8()? as usize;
+                if n > MAX_ENV {
+                    return Err(Invalid("too many variables"));
+                }
+                let mut env = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (k, v) = (r.string(64)?, r.string(MAX_ENV_LEN)?);
+                    let name_ok = !k.is_empty()
+                        && k.bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                    if !name_ok || v.contains('\0') {
+                        return Err(Invalid("bad variable"));
+                    }
+                    env.push((k, v));
+                }
+                ClientMsg::Open { name, env }
+            }
             _ => return Err(Invalid("unknown message")),
         };
         r.end()?;
@@ -513,6 +562,10 @@ mod tests {
             ClientMsg::Resize { cols: 80, rows: 24 },
             ClientMsg::KillServer,
             ClientMsg::List,
+            ClientMsg::Open {
+                name: "api-2".into(),
+                env: vec![("DISPLAY".into(), ":0".into())],
+            },
         ] {
             assert_eq!(ClientMsg::decode(body(&m.encode())), Ok(m));
         }
@@ -609,6 +662,40 @@ mod tests {
         let mut surrogate = good.clone();
         surrogate[4 + 20..4 + 24].copy_from_slice(&0xD800u32.to_le_bytes());
         assert!(ServerMsg::decode(body(&surrogate)).is_err());
+    }
+
+    #[test]
+    fn fr_02_fr_20_names_cannot_leave_their_directory() {
+        for ok in ["default", "work", "api-2", "a_b", "x"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "../x",
+            "a/b",
+            "A",
+            "a b",
+            ".",
+            "a.toml",
+            "-",
+            &"a".repeat(33),
+        ] {
+            assert_eq!(valid_name(bad), bad == "-", "{bad:?}");
+            let mut v = ClientMsg::Open {
+                name: "x".into(),
+                env: vec![],
+            }
+            .encode();
+            v.splice(9..10, bad.bytes());
+            v[5] = bad.len() as u8;
+            let len = (v.len() - 4) as u32;
+            v[..4].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(ClientMsg::decode(&v[4..]).is_ok(), bad == "-", "{bad:?}");
+        }
+        assert_eq!(
+            session_socket(Path::new("/run/u"), "work"),
+            PathBuf::from("/run/u/muster/work.sock")
+        );
     }
 
     #[test]
