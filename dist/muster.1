@@ -1,0 +1,90 @@
+.TH MUSTER 1 "2026-12-07" "muster 0.1.0" "User Commands"
+.SH NAME
+muster \- terminal multiplexer for Claude Code
+.SH SYNOPSIS
+.B muster
+.RB [ \-s
+.IR session ]
+.RI [ command ]
+.SH DESCRIPTION
+muster keeps shells, Claude Code and SSH sessions running in tabs and split
+panes that survive closing the terminal. A server per user holds the panes;
+.B muster
+attaches to it and starts it when needed.
+.PP
+What a program prints is redrawn by muster and never passed to your terminal
+as it came. muster is not a sandbox: a program in a pane can do whatever you
+can.
+.SH COMMANDS
+.TP
+.B muster
+Attach, starting the server if there is none. If that fails outside muster,
+your shell is started instead so the terminal stays usable.
+.TP
+.B attach
+Attach to a running server; fail if there is none.
+.TP
+.B ls
+List workspaces, tabs and their states.
+.TP
+.BI open " name"
+Open
+.IR ~/.config/muster/workspaces/ name .toml
+as a workspace.
+.TP
+.B doctor
+Check sockets, file modes, config, clipboard and link helpers, SSH forwarding
+and two kernel settings. Exits non-zero if something is wrong.
+.TP
+.B setup claude
+Show the Claude Code hooks that set the status marks and install them after
+a yes.
+.TP
+.B kill\-server
+Stop the server and every pane in the session.
+.SH OPTIONS
+.TP
+.BI \-s " name" "\fR, \fP" \-\-session " name"
+Use the named session. Lower-case letters, digits, dash and underscore.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print a short help.
+.SH KEYS
+The prefix is
+.BR ctrl+b .
+.B ctrl+b ?
+lists every key with your own bindings,
+.B ctrl+b q
+detaches,
+.B ctrl+b ctrl+b
+sends a real ctrl+b.
+.SH FILES
+.TP
+.I ~/.config/muster/config.toml
+Settings. Ignored unless it is yours and not writable by group or others.
+.TP
+.I ~/.config/muster/workspaces/
+Workspace files for
+.BR "muster open" .
+.TP
+.I ~/.local/state/muster/
+The saved layout of each session.
+.TP
+.I $XDG_RUNTIME_DIR/muster/
+Socket, lock and log of each session. The log never holds pane content or
+keystrokes.
+.SH ENVIRONMENT
+.TP
+.B MUSTER
+Set inside every pane.
+.TP
+.BR VISUAL ", " EDITOR
+Used by
+.B ctrl+b e
+to open the scrollback.
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh_config (5)

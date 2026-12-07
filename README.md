@@ -3,16 +3,58 @@
 A terminal multiplexer for running Claude Code, for Linux. See
 `docs/REQUIREMENTS.md` for what it promises and what it does not.
 
-State: all milestones built except the signed release. See
-`docs/STATUS.md` for what is tested, what needs a check by hand, and what is
-not done.
+State: built and tested by machine, not yet used for real. It is ready when
+the run in `docs/ACCEPTANCE.md` passes on the owner's desk. `docs/STATUS.md`
+has the state of every requirement.
 
-## Build and run
+## Install
+
+Needs Linux, `rustup` and a C linker (`gcc`). The Rust version is pinned in
+`rust-toolchain.toml` and fetched by `rustup` on the first build.
 
 ```
-cargo build --release
-./target/release/muster
+make install
 ```
+
+builds the release binary and copies three files under `~/.local`: the
+binary to `bin/muster`, a manual page (`man muster`) and bash completion.
+`make install PREFIX=/usr/local` installs elsewhere. Nothing else is written,
+and nothing runs as root.
+
+Then:
+
+```
+muster doctor         # what protects this install, and what does not
+muster                # start; ctrl+b ? lists the keys, ctrl+b q detaches
+muster setup claude   # optional: status marks for Claude Code
+```
+
+Optional programs muster uses if present: `wl-copy`, `xclip` or `xsel` for
+the clipboard, `xdg-open` for links, `ssh`.
+
+To start muster with every terminal window, set the terminal's command to
+`muster`. If muster cannot start, it runs your shell instead, so the window
+is never dead.
+
+### Upgrade
+
+Run `make install` again. Running panes stay on the old build until `muster kill-server`;
+`muster doctor` says when that is the case. If the new build speaks another
+protocol, `muster` says so and leaves the panes alone.
+
+### Remove
+
+```
+muster kill-server
+make uninstall
+```
+
+This leaves your own files: `~/.config/muster`, `~/.local/state/muster`, and
+the Claude Code hooks. To drop the hooks, copy
+`~/.claude/settings.json.before-muster` back over `settings.json`, or delete
+the entries that mention `claude-status.sh`.
+
+## Use
 
 `muster ls` lists workspaces and tabs. `muster kill-server` stops everything.
 `muster doctor` checks the socket and file modes, your config, the clipboard
@@ -157,6 +199,8 @@ The server log is `$XDG_RUNTIME_DIR/muster/default.log` (one per session). It ne
 content or keystrokes.
 
 ## Checks
+
+`make check` runs these:
 
 ```
 cargo fmt --all --check
