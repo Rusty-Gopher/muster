@@ -707,7 +707,7 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     assert_eq!(list(&s), "main (current)\n  1 shell *\n  2 notes\n");
     a.keys("\x1b[<2;4;1M\x1b[<2;4;1m");
     a.wait_for("Close tab");
-    a.keys("\x1b[<0;15;6M\x1b[<0;15;6m");
+    a.keys("\x1b[<35;8;6M\r");
     a.settle();
     assert_eq!(list(&s), "main (current)\n  1 notes *\n");
     a.prefix("c");

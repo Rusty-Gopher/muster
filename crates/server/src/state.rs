@@ -1480,15 +1480,21 @@ impl State {
             self.copy = copy;
         }
         let down = !m.release && m.button & !3 == 0;
-        if let Ui::Menu { x, y, items, .. } = self.ui.clone() {
+        if let Ui::Menu { x, y, items, sel } = self.ui.clone() {
+            let (left, top) = self.menu_corner(x, y, items.len());
+            let row =
+                m.y.checked_sub(top)
+                    .map(usize::from)
+                    .filter(|r| *r < items.len() && (left..left + MENU_WIDTH).contains(&m.x));
             if down {
                 self.ui = Ui::Normal;
-                let (left, top) = self.menu_corner(x, y, items.len());
-                let row = m.y.checked_sub(top).map(usize::from);
-                let inside = (left..left + MENU_WIDTH).contains(&m.x);
-                if let (0, true, Some(a)) = (m.button, inside, row.and_then(|r| items.get(r))) {
+                if let (0, Some(a)) = (m.button, row.and_then(|r| items.get(r))) {
                     self.run(*a, spawn, fx);
                 }
+            } else if m.button & 32 != 0 {
+                // The entry under the pointer is the selected one.
+                let sel = row.unwrap_or(sel);
+                self.ui = Ui::Menu { x, y, items, sel };
             }
             return;
         }

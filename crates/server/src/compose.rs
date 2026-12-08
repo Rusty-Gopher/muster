@@ -308,6 +308,10 @@ pub fn compose(s: &State) -> Screen {
         }
     }
     screen.modes |= mouse;
+    // While a menu is open the pointer is followed without a button held.
+    if s.config.mouse && matches!(s.ui, Ui::Menu { .. }) {
+        screen.modes |= mode::MOUSE_MOTION;
+    }
 
     if s.tabbar() {
         let active = s.workspaces.get(s.ws).map(|w| w.active);
