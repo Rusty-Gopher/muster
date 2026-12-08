@@ -275,6 +275,17 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Scrollback is pane text; a modeline in it must not set options in the editor.
+fn no_modelines(program: &mut Vec<String>) {
+    let name = program
+        .first()
+        .and_then(|p| p.rsplit('/').next())
+        .unwrap_or_default();
+    if matches!(name, "vi" | "vim" | "nvim" | "view" | "gvim" | "vim.tiny") {
+        program.extend(["--cmd".to_string(), "set nomodeline".to_string()]);
+    }
+}
+
 /// Opens the focused pane's scrollback in the user's editor, from a private file that is removed afterwards.
 fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
     let text = st.scrollback_text().ok_or("there is no pane")?;
@@ -301,6 +312,7 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
         .open(&path)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))?;
+    no_modelines(&mut program);
     program.push(path.display().to_string());
     let launch = Launch {
         program: Some(program),
@@ -1028,6 +1040,26 @@ mod tests {
         std::panic::set_hook(hook);
         assert_eq!(r, None);
         assert_eq!(guarded(|| 7), Some(7));
+    }
+
+    #[test]
+    fn fr_26_vim_is_told_to_ignore_modelines_and_other_editors_get_no_flag() {
+        for (editor, flagged) in [
+            ("vim", true),
+            ("/usr/bin/nvim", true),
+            ("vi -u NONE", true),
+            ("nano", false),
+            ("/opt/vim/bin/code --wait", false),
+            ("", false),
+        ] {
+            let mut program: Vec<String> = editor.split_whitespace().map(String::from).collect();
+            let before = program.len();
+            no_modelines(&mut program);
+            assert_eq!(program.len() > before, flagged, "{editor}");
+            if flagged {
+                assert_eq!(program[before..], ["--cmd", "set nomodeline"]);
+            }
+        }
     }
 
     #[test]

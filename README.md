@@ -96,6 +96,11 @@ Copy mode: move with `h j k l`, arrows or page keys; `g` and `G` jump to the
 ends; `/` searches, `n` and `N` step through matches; `v` starts a selection,
 `y` copies it; `q` leaves.
 
+`ctrl+b e` opens the scrollback in `$EDITOR`. That text came from the
+programs in the pane, so treat the file as untrusted. vi, vim and nvim are
+started with modelines off; in another editor, make sure it does not act on
+settings written inside a file.
+
 The row above the panes lists the tabs of the current workspace. Click one to
 go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
 new tab. A right click on a tab or a workspace opens a short menu: rename,
