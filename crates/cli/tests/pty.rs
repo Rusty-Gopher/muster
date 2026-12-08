@@ -633,21 +633,31 @@ fn tr_11_wheel_goes_to_a_full_screen_program() {
 }
 
 #[test]
-fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
+fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     let s = server_with("fr09", "");
     let mut a = attach(&s, hello(100, 30));
     assert_eq!(a.value("stty size"), "29 76");
-    let first = a.value("echo $$");
     a.prefix("c");
     a.wait_bar(" 2 ");
-    assert!(
-        a.screen[0].starts_with(" main")
-            && a.screen[1].starts_with("   1 ")
-            && a.screen[2].starts_with("   2 ")
+    let side = |a: &Client, y: usize| a.screen[y].chars().take(23).collect::<String>();
+    assert!(side(&a, 0).starts_with(" main") && side(&a, 0).ends_with(" 2 "));
+    assert!(side(&a, 1).trim().is_empty() && side(&a, 2).starts_with(" + workspace"));
+    a.keys("\x1b[<0;5;3M\x1b[<0;5;3m");
+    a.wait_for(" ws 2");
+    assert_eq!(
+        list(&s),
+        "main\n  1 shell\n  2 shell *\nws 2 (current)\n  1 shell *\n"
     );
-    a.keys("\x1b[<0;5;2M\x1b[<0;5;2m");
+    assert!(side(&a, 1).ends_with(" 1 ") && side(&a, 3).starts_with(" + workspace"));
+    a.keys("\x1b[<0;5;1M\x1b[<0;5;1m");
     a.settle();
-    assert_eq!(a.value("echo $$"), first);
+    assert!(list(&s).starts_with("main (current)"));
+    std::thread::sleep(Duration::from_millis(500));
+    a.keys("\x1b[<0;5;2M\x1b[<0;5;2m\x1b[<0;5;2M\x1b[<0;5;2m");
+    a.wait_bar("rename workspace");
+    a.keys("\x7f\x7f\x7f\x7fapi\r");
+    a.wait_for(" api");
+    assert!(list(&s).contains("api (current)"));
     a.keys("\x1b[<0;24;10M\x1b[<32;40;10M\x1b[<0;40;10m");
     a.settle();
     assert_eq!(a.value("stty size"), "29 60");
@@ -908,7 +918,7 @@ fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
     a.wait_bar(" 2 ");
     a.keys("printf '\\033]7717;state=working\\007'\r");
     a.wait_bar("● 2");
-    assert!(a.screen[2].starts_with(" ● 2 "), "{:?}", a.screen[2]);
+    assert!(a.screen[0].chars().take(23).any(|c| c == '●'));
     assert_eq!(a.bells, 0);
     a.keys("clear; (sleep 1; printf '\\033]7717;state=blocked\\007SECRET-OUTPUT') &\r");
     a.prefix("1");
@@ -1142,7 +1152,7 @@ fn fr_15_a_hidden_pane_that_prints_shows_an_activity_mark_that_fades() {
     a.keys("(sleep 1; echo late-output) &\r");
     a.prefix("1");
     a.wait_bar("· 2");
-    assert!(a.screen[2].starts_with(" · 2 "), "{:?}", a.screen[2]);
+    assert!(a.screen[0].chars().take(23).any(|c| c == '·'));
     let start = Instant::now();
     while a.bar().contains("· 2") {
         assert!(

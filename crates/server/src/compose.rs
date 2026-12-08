@@ -1,6 +1,6 @@
 //! Builds the full screen the client draws: sidebar, pane, status bar, overlays.
 
-use crate::state::{SideRow, State, Ui};
+use crate::state::{State, Ui};
 use muster_proto::{Cell, Color, Shape, attr, mode};
 use muster_term::Status;
 
@@ -352,7 +352,7 @@ pub fn compose(s: &State) -> Screen {
 
     if x0 > 0 {
         let side = h;
-        let add_row = s.sidebar_rows().len() + 1;
+        let add_row = s.workspaces.len() + 1;
         for (y, line) in lines.iter_mut().enumerate().take(side) {
             fill(line, 0, x0 - 1, Color::Default);
             line[x0 - 1] = Cell {
@@ -360,57 +360,39 @@ pub fn compose(s: &State) -> Screen {
                 fg: t.dim,
                 ..Cell::default()
             };
-            match s.sidebar_rows().get(y) {
-                Some(SideRow::Workspace(wi)) => {
-                    let current = *wi == s.ws;
-                    let name: String = s.workspaces[*wi].name.chars().take(x0 - 3).collect();
-                    put(
-                        line,
-                        1,
-                        &name,
-                        if current { t.accent } else { t.dim },
-                        Color::Default,
-                        attr::BOLD,
-                    );
+            if let Some(ws) = s.workspaces.get(y) {
+                let current = y == s.ws;
+                let (fg, bg) = if current {
+                    (t.accent_fg, t.accent)
+                } else {
+                    (Color::Default, Color::Default)
+                };
+                if current {
+                    fill(line, 0, x0 - 1, bg);
                 }
-                Some(SideRow::Tab(wi, ti)) => {
-                    let ws = &s.workspaces[*wi];
-                    let tab = &ws.tabs[*ti];
-                    let active = *wi == s.ws && *ti == ws.active;
-                    let style = tab.host().map(|h| s.config.host(h)).unwrap_or_default();
-                    let prod = if style.production { "PROD " } else { "" };
-                    let label: String = format!("{} {prod}{}", ti + 1, tab.label())
-                        .chars()
-                        .take(x0 - 4)
-                        .collect();
-                    let plain = if style.production {
-                        Color::Indexed(9)
-                    } else {
-                        style.color.unwrap_or(Color::Default)
+                let count = ws.tabs.len().to_string();
+                let room = (x0 - 1).saturating_sub(count.len() + 5);
+                let name: String = ws.name.chars().take(room).collect();
+                put(line, 1, &name, fg, bg, attr::BOLD);
+                let at = (x0 - 1).saturating_sub(count.len() + 1);
+                put(line, at, &count, if current { fg } else { t.dim }, bg, 0);
+                // The most urgent mark among the workspace's tabs.
+                let urgent = ws
+                    .tabs
+                    .iter()
+                    .filter_map(mark)
+                    .min_by_key(|(ch, _)| "!●✓×·".chars().position(|c| c == *ch));
+                if let Some((ch, colour)) = urgent {
+                    line[at.saturating_sub(2)] = Cell {
+                        ch,
+                        fg: if current { fg } else { colour },
+                        bg,
+                        attrs: attr::BOLD,
+                        ..Cell::default()
                     };
-                    let (fg, bg) = match (active, style.production) {
-                        (true, true) => (Color::Indexed(15), Color::Indexed(1)),
-                        (true, false) => (t.accent_fg, t.accent),
-                        (false, _) => (plain, Color::Default),
-                    };
-                    if active {
-                        fill(line, 1, x0 - 1, bg);
-                    }
-                    put(line, 3, &label, fg, bg, if active { attr::BOLD } else { 0 });
-                    if let Some((ch, colour)) = mark(tab) {
-                        line[1] = Cell {
-                            ch,
-                            fg: if active { fg } else { colour },
-                            bg,
-                            attrs: attr::BOLD,
-                            ..Cell::default()
-                        };
-                    }
                 }
-                None if y == add_row => {
-                    put(line, 1, "+ workspace", t.dim, Color::Default, 0);
-                }
-                None => {}
+            } else if y == add_row {
+                put(line, 1, "+ workspace", t.dim, Color::Default, 0);
             }
         }
     }

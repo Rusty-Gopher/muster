@@ -337,12 +337,6 @@ pub enum Effect {
     PickHost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideRow {
-    Workspace(usize),
-    Tab(usize, usize),
-}
-
 /// What the server does after a pane's notes are recorded.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Noted {
@@ -484,15 +478,6 @@ impl State {
                 t.pane(id).is_some()
             }
         })
-    }
-
-    pub fn sidebar_rows(&self) -> Vec<SideRow> {
-        let mut rows = Vec::new();
-        for (wi, w) in self.workspaces.iter().enumerate() {
-            rows.push(SideRow::Workspace(wi));
-            rows.extend((0..w.tabs.len()).map(|ti| SideRow::Tab(wi, ti)));
-        }
-        rows
     }
 
     pub fn listing(&self) -> String {
@@ -999,23 +984,27 @@ impl State {
                     w.name = name;
                 }
             }
-            Prompt::NewWorkspace => match spawn(self, Launch::default()) {
-                Ok(pane) => {
-                    let name = if name.is_empty() {
-                        format!("ws {}", self.workspaces.len() + 1)
-                    } else {
-                        name
-                    };
-                    self.workspaces.push(Workspace {
-                        name,
-                        tabs: vec![Tab::new(pane)],
-                        active: 0,
-                    });
-                    self.ws = self.workspaces.len() - 1;
-                    self.relayout();
-                }
-                Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
-            },
+            Prompt::NewWorkspace => self.new_workspace(name, spawn),
+        }
+    }
+
+    fn new_workspace(&mut self, name: String, spawn: Spawn) {
+        match spawn(self, Launch::default()) {
+            Ok(pane) => {
+                let name = if name.is_empty() {
+                    format!("ws {}", self.workspaces.len() + 1)
+                } else {
+                    name
+                };
+                self.workspaces.push(Workspace {
+                    name,
+                    tabs: vec![Tab::new(pane)],
+                    active: 0,
+                });
+                self.ws = self.workspaces.len() - 1;
+                self.relayout();
+            }
+            Err(e) => self.message = Some(format!("cannot start a shell: {e}")),
         }
     }
 
@@ -1561,30 +1550,29 @@ impl State {
             return;
         }
         if m.x < area.x {
+            let row = m.y as usize;
             if !m.release && m.button == 0 {
-                let rows = self.sidebar_rows();
-                if m.y as usize == rows.len() + 1 {
-                    self.run(Action::NewWorkspace, spawn, fx);
-                }
-                match rows.get(m.y as usize) {
-                    Some(SideRow::Workspace(w)) => self.ws = *w,
-                    Some(SideRow::Tab(w, t)) => self.click_tab(*w, *t, spawn, fx),
-                    None => {}
+                if row == self.workspaces.len() + 1 {
+                    self.new_workspace(String::new(), spawn);
+                } else if row < self.workspaces.len() {
+                    self.ws = row;
+                    let now = Instant::now();
+                    let again = self.last_click.is_some_and(|(w, t, at)| {
+                        (w, t) == (row, usize::MAX) && now.duration_since(at) < DOUBLE_CLICK
+                    });
+                    self.last_click = Some(if again {
+                        (usize::MAX, 0, now)
+                    } else {
+                        (row, usize::MAX, now)
+                    });
+                    if again {
+                        self.run(Action::RenameWorkspace, spawn, fx);
+                    }
                 }
             }
-            if !m.release && m.button == 2 {
-                match self.sidebar_rows().get(m.y as usize) {
-                    Some(SideRow::Workspace(w)) => {
-                        self.ws = *w;
-                        self.open_menu(m.x, m.y + 1, WORKSPACE_MENU);
-                    }
-                    Some(SideRow::Tab(w, t)) => {
-                        self.ws = *w;
-                        self.workspaces[*w].active = *t;
-                        self.open_menu(m.x, m.y + 1, TAB_MENU);
-                    }
-                    None => {}
-                }
+            if !m.release && m.button == 2 && row < self.workspaces.len() {
+                self.ws = row;
+                self.open_menu(m.x, m.y + 1, WORKSPACE_MENU);
             }
             return;
         }

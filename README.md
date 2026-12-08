@@ -100,14 +100,15 @@ The row above the panes lists the tabs of the current workspace. Click one to
 go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
 new tab. A right click on a tab or a workspace opens a short menu: rename,
 move, new, close. Esc or a click elsewhere leaves a menu or a question
-without changing anything. The sidebar lists every workspace with
-its tabs; `+ workspace` at the end makes a new one. There is no status bar:
+without changing anything. The sidebar lists the workspaces, each with its
+number of tabs and the most urgent mark among them. Click one to go to it,
+click it twice to rename it, click `+ workspace` to make a new one. There is no status bar:
 the last row belongs to the panes, and a question or a message is drawn over
 it only while it is needed. Drag the sidebar's edge to
 make it wider or narrower; `width` under `[sidebar]` sets the size it starts
 with.
 
-Mouse: the wheel scrolls back; a click selects a tab in the tab row or the
+Mouse: the wheel scrolls back; a click selects a tab in the tab row, a workspace in the
 sidebar, or focuses a pane; dragging a border resizes; dragging inside a pane selects text and
 copies it when you let go. Ctrl+click on a web link shows the whole address
 and opens it only if you press `y`. Hold Shift to use the terminal's own
@@ -123,7 +124,7 @@ shows the hooks it would add to `~/.claude/settings.json` and a small script
 under `~/.config/muster/`, and writes them only if you answer `y`. The old
 settings are kept as `settings.json.before-muster`. Restart Claude Code after.
 
-Each tab then shows a mark in the sidebar and the tab row: `●` working, `!`
+Each tab then shows a mark in the tab row, and its workspace in the sidebar: `●` working, `!`
 waiting for you, `✓` done. When a session in a tab you are not looking at
 starts waiting, the terminal bell rings and a message names the tab.
 `ctrl+b o` takes you there. `muster ls` shows the same states.
@@ -142,7 +143,7 @@ When `ssh` ends, the pane stays and says so. `r` or Enter reconnects, `x`
 closes it. A new tab or split made from an SSH pane is a local shell.
 
 Hosts can be coloured or marked as production in the config. A production
-host is shown in red with `PROD` in the sidebar, the tab row and on the
+host is shown in red with `PROD` in the tab row and on the
 pane itself. Programs on a remote host cannot set your clipboard unless you
 allow it for that host.
 
