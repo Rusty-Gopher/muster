@@ -317,6 +317,7 @@ pub fn compose(s: &State) -> Screen {
         let active = s.workspaces.get(s.ws).map(|w| w.active);
         let bar = &mut lines[0];
         fill(bar, x0, w, t.bar_bg);
+        let mut used = x0;
         for item in tabbar_items(s) {
             let (fg, bg, attrs) = match item.tab {
                 None => (t.accent, t.bar_bg, attr::BOLD),
@@ -337,11 +338,20 @@ pub fn compose(s: &State) -> Screen {
                 }
             };
             put(bar, item.from, &item.text, fg, bg, attrs);
+            used = item.to;
+        }
+        // Without the sidebar nothing else names the workspace.
+        if let (0, Some(ws)) = (x0, s.workspaces.get(s.ws)) {
+            let name: String = ws.name.chars().take(20).collect();
+            let from = w.saturating_sub(name.chars().count() + 1);
+            if from > used + 1 {
+                put(bar, from, &name, t.accent, t.bar_bg, attr::BOLD);
+            }
         }
     }
 
     if x0 > 0 {
-        let side = h.saturating_sub(1);
+        let side = h;
         let add_row = s.sidebar_rows().len() + 1;
         for (y, line) in lines.iter_mut().enumerate().take(side) {
             fill(line, 0, x0 - 1, Color::Default);
@@ -405,36 +415,27 @@ pub fn compose(s: &State) -> Screen {
         }
     }
 
+    // The bottom row belongs to the panes; a prompt or a note is drawn over it.
     if h > 1 {
         let bar = &mut lines[h - 1];
-        fill(bar, 0, w, t.bar_bg);
-        let mut at = 1;
         if let Ui::Prompt(kind, text) = &s.ui {
-            at = put(
+            fill(bar, 0, w, t.bar_bg);
+            let at = put(
                 bar,
-                at,
+                1,
                 &format!(" {} ", kind.label()),
                 t.accent_fg,
                 t.accent,
                 attr::BOLD,
             );
-            at = put(bar, at + 1, text, t.bar_fg, t.bar_bg, 0);
-            let how = "Enter saves · Esc or a click cancels ";
+            let at = put(bar, at + 1, text, t.bar_fg, t.bar_bg, 0);
+            let how = "Enter saves · Esc exits ";
             if at + 4 + how.chars().count() < w {
                 put(bar, w - how.chars().count(), how, t.dim, t.bar_bg, 0);
             }
             screen.cursor = (at.min(w - 1) as u16, (h - 1) as u16);
             screen.modes |= mode::CURSOR_VISIBLE;
             screen.shape = Shape::Beam;
-        } else if let Some(ws) = s.workspaces.get(s.ws) {
-            at = put(
-                bar,
-                at,
-                &format!("{} ", ws.name),
-                t.accent,
-                t.bar_bg,
-                attr::BOLD,
-            );
         }
         let note = match (&s.message, s.awaiting_key, &s.ui) {
             (Some(m), _, _) => m.clone(),
@@ -443,26 +444,11 @@ pub fn compose(s: &State) -> Screen {
             (None, true, _) => format!("ctrl+{} -", s.config.prefix),
             _ => String::new(),
         };
-        if note.is_empty() && s.ui == Ui::Normal {
-            let hint = format!(
-                " ctrl+{} c new tab · T rename · v split · ? keys",
-                s.config.prefix
-            );
-            if at + hint.chars().count() < w {
-                put(bar, at, &hint, t.dim, t.bar_bg, 0);
-            }
-        }
         if !note.is_empty() {
-            let room = w.saturating_sub(at + 2);
-            let clipped: String = note.chars().take(room).collect();
-            put(
-                bar,
-                w.saturating_sub(clipped.chars().count() + 1),
-                &clipped,
-                t.bar_fg,
-                t.bar_bg,
-                attr::BOLD,
-            );
+            let clipped: String = note.chars().take(w.saturating_sub(2)).collect();
+            let from = w.saturating_sub(clipped.chars().count() + 2);
+            fill(bar, from, w, t.bar_bg);
+            put(bar, from + 1, &clipped, t.bar_fg, t.bar_bg, attr::BOLD);
         }
     }
 

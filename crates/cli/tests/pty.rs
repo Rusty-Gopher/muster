@@ -297,9 +297,9 @@ fn tr_02_tr_03_tr_22_pane_environment() {
 fn tr_09_resize_reaches_the_program() {
     let s = server("tr09");
     let mut a = attach(&s, hello(80, 24));
-    assert_eq!(a.value("stty size"), "22 80");
+    assert_eq!(a.value("stty size"), "23 80");
     a.send(ClientMsg::Resize { cols: 50, rows: 10 });
-    assert_eq!(a.value("stty size"), "8 50");
+    assert_eq!(a.value("stty size"), "9 50");
     assert_eq!(a.screen.len(), 10);
 }
 
@@ -375,7 +375,7 @@ fn tr_21_second_client_takes_over() {
         ServerMsg::Detached("another client attached".into())
     );
     assert_eq!(b.value("echo $$"), pid);
-    assert_eq!(b.value("stty size"), "18 90");
+    assert_eq!(b.value("stty size"), "19 90");
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn sr_04_messages_before_hello_and_garbage_do_nothing() {
         assert!(read_body(&mut raw).is_err());
     }
     assert_eq!(before, "ok");
-    assert_eq!(a.value("stty size"), "22 80");
+    assert_eq!(a.value("stty size"), "23 80");
     assert!(!a.text().contains("INJECTED"));
 }
 
@@ -636,7 +636,7 @@ fn tr_11_wheel_goes_to_a_full_screen_program() {
 fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
     let s = server_with("fr09", "");
     let mut a = attach(&s, hello(100, 30));
-    assert_eq!(a.value("stty size"), "28 76");
+    assert_eq!(a.value("stty size"), "29 76");
     let first = a.value("echo $$");
     a.prefix("c");
     a.wait_bar(" 2 ");
@@ -650,13 +650,13 @@ fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
     assert_eq!(a.value("echo $$"), first);
     a.keys("\x1b[<0;24;10M\x1b[<32;40;10M\x1b[<0;40;10m");
     a.settle();
-    assert_eq!(a.value("stty size"), "28 60");
+    assert_eq!(a.value("stty size"), "29 60");
     a.keys("\x1b[<0;40;10M\x1b[<32;2;10M\x1b[<32;999;10M\x1b[<0;999;10m");
     a.settle();
-    assert_eq!(a.value("stty size"), "28 40");
+    assert_eq!(a.value("stty size"), "29 40");
     a.prefix("b");
     a.settle();
-    assert_eq!(a.value("stty size"), "28 100");
+    assert_eq!(a.value("stty size"), "29 100");
 }
 
 #[test]
@@ -681,7 +681,7 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     assert_eq!(list(&s), "main (current)\n  1 notes *\n  2 shell\n");
 
     a.keys("\x1b[<0;4;1M\x1b[<0;4;1m\x1b[<0;4;1M\x1b[<0;4;1m");
-    a.wait_bar("Esc or a click cancels");
+    a.wait_bar("Esc exits");
     a.keys("zzz\x1b");
     a.settle();
     a.keys("\x1b[<0;4;1M\x1b[<0;4;1m\x1b[<0;4;1M\x1b[<0;4;1m");
@@ -826,17 +826,17 @@ fn fr_05_split_focus_zoom_resize_close() {
     let s = server("fr05");
     let mut a = attach(&s, hello(100, 30));
     let left = a.value("echo $$");
-    assert_eq!(a.value("stty size"), "28 100");
+    assert_eq!(a.value("stty size"), "29 100");
     a.prefix("v");
     a.wait_for("│");
     let right = a.value("echo $$");
     assert_ne!(left, right);
-    assert_eq!(a.value("stty size"), "28 50");
+    assert_eq!(a.value("stty size"), "29 50");
     a.prefix("h");
     a.settle();
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (left.clone(), "28 49".to_string())
+        (left.clone(), "29 49".to_string())
     );
     a.prefix("-");
     a.wait_for("─");
@@ -845,7 +845,7 @@ fn fr_05_split_focus_zoom_resize_close() {
     assert_eq!(list(&s), "main (current)\n  1 shell (3 panes) *\n");
     a.prefix("z");
     a.settle();
-    assert_eq!(a.value("stty size"), "28 100");
+    assert_eq!(a.value("stty size"), "29 100");
     assert!(!a.text().contains('│'));
     a.prefix("z");
     a.settle();
@@ -872,7 +872,7 @@ fn fr_05_split_focus_zoom_resize_close() {
     assert_eq!(list(&s), "main (current)\n  1 shell *\n");
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (left, "28 100".to_string())
+        (left, "29 100".to_string())
     );
 }
 
@@ -1162,12 +1162,12 @@ fn fr_29_fr_25_swap_rename_pane_and_go_to_picker() {
     a.prefix("v");
     a.wait_for("│");
     let right = a.value("echo $$");
-    assert_eq!(a.value("stty size"), "28 50");
+    assert_eq!(a.value("stty size"), "29 50");
     a.prefix("H");
     a.settle();
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (right.clone(), "28 49".to_string())
+        (right.clone(), "29 49".to_string())
     );
     a.prefix("l");
     a.settle();
@@ -1206,10 +1206,10 @@ fn fr_08_dragging_a_border_resizes_and_dragging_in_a_pane_copies() {
     let mut a = attach(&s, hello(100, 30));
     a.prefix("v");
     a.wait_for("│");
-    assert_eq!(a.value("stty size"), "28 50");
+    assert_eq!(a.value("stty size"), "29 50");
     a.keys("\x1b[<0;50;10M\x1b[<32;40;10M\x1b[<32;31;12M\x1b[<0;31;12m");
     a.settle();
-    assert_eq!(a.value("stty size"), "28 69");
+    assert_eq!(a.value("stty size"), "29 69");
     a.keys("clear; echo pick-this-text\r");
     a.wait_for("pick-this-text\n");
     let row = a
@@ -1813,5 +1813,5 @@ fn sr_04_a_replaced_client_cannot_resize_the_session() {
     let mut b = attach(&s, hello(90, 20));
     b.settle();
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(b.value("stty size"), "18 90");
+    assert_eq!(b.value("stty size"), "19 90");
 }

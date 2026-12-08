@@ -101,7 +101,9 @@ go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
 new tab. A right click on a tab or a workspace opens a short menu: rename,
 move, new, close. Esc or a click elsewhere leaves a menu or a question
 without changing anything. The sidebar lists every workspace with
-its tabs; `+ workspace` at the end makes a new one. Drag the sidebar's edge to
+its tabs; `+ workspace` at the end makes a new one. There is no status bar:
+the last row belongs to the panes, and a question or a message is drawn over
+it only while it is needed. Drag the sidebar's edge to
 make it wider or narrower; `width` under `[sidebar]` sets the size it starts
 with.
 
@@ -121,9 +123,9 @@ shows the hooks it would add to `~/.claude/settings.json` and a small script
 under `~/.config/muster/`, and writes them only if you answer `y`. The old
 settings are kept as `settings.json.before-muster`. Restart Claude Code after.
 
-Each tab then shows a mark in the sidebar and status bar: `●` working, `!`
+Each tab then shows a mark in the sidebar and the tab row: `●` working, `!`
 waiting for you, `✓` done. When a session in a tab you are not looking at
-starts waiting, the terminal bell rings and the status bar names the tab.
+starts waiting, the terminal bell rings and a message names the tab.
 `ctrl+b o` takes you there. `muster ls` shows the same states.
 
 The marks are advice, not proof: any program can print the sequence that sets
@@ -140,7 +142,7 @@ When `ssh` ends, the pane stays and says so. `r` or Enter reconnects, `x`
 closes it. A new tab or split made from an SSH pane is a local shell.
 
 Hosts can be coloured or marked as production in the config. A production
-host is shown in red with `PROD` in the sidebar, the status bar and on the
+host is shown in red with `PROD` in the sidebar, the tab row and on the
 pane itself. Programs on a remote host cannot set your clipboard unless you
 allow it for that host.
 
