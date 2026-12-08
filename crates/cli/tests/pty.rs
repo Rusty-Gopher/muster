@@ -648,6 +648,12 @@ fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
     a.keys("\x1b[<0;5;2M\x1b[<0;5;2m");
     a.settle();
     assert_eq!(a.value("echo $$"), first);
+    a.keys("\x1b[<0;24;10M\x1b[<32;40;10M\x1b[<0;40;10m");
+    a.settle();
+    assert_eq!(a.value("stty size"), "28 60");
+    a.keys("\x1b[<0;40;10M\x1b[<32;2;10M\x1b[<32;999;10M\x1b[<0;999;10m");
+    a.settle();
+    assert_eq!(a.value("stty size"), "28 40");
     a.prefix("b");
     a.settle();
     assert_eq!(a.value("stty size"), "28 100");

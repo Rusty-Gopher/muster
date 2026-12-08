@@ -18,6 +18,8 @@ use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+const SIDEBAR_MIN: u16 = 10;
+const SIDEBAR_MAX: u16 = 60;
 
 const MAX_NAME: usize = 64;
 const MAX_TABS: usize = 64;
@@ -281,6 +283,8 @@ pub enum Ui {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drag {
     Border(Vec<bool>),
+    /// The edge between the sidebar and the panes.
+    Sidebar,
     /// A text selection that started at this line and column of the focused pane.
     Select((i32, usize)),
 }
@@ -1404,6 +1408,24 @@ impl State {
             return;
         }
         let area = self.area();
+        if self.drag == Some(Drag::Sidebar) {
+            if m.release {
+                self.drag = None;
+            } else {
+                let most = self
+                    .size
+                    .0
+                    .saturating_sub(20)
+                    .clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                self.config.sidebar_width = (m.x + 1).clamp(SIDEBAR_MIN, most);
+                self.relayout();
+            }
+            return;
+        }
+        if area.x > 0 && !m.release && m.button == 0 && m.x + 1 == area.x {
+            self.drag = Some(Drag::Sidebar);
+            return;
+        }
         if self.tabbar() && m.y == 0 && m.x >= area.x {
             if !m.release && m.button == 0 {
                 let hit = crate::compose::tabbar_items(self)
@@ -1476,7 +1498,7 @@ impl State {
                     }
                     return;
                 }
-                None => {}
+                Some(Drag::Sidebar) | None => {}
             }
         }
         let Some(t) = self.tab_mut() else { return };

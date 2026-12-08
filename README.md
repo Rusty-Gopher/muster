@@ -99,7 +99,9 @@ ends; `/` searches, `n` and `N` step through matches; `v` starts a selection,
 The row above the panes lists the tabs of the current workspace. Click one to
 go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
 new tab. The sidebar lists every workspace with
-its tabs; `+ workspace` at the end makes a new one.
+its tabs; `+ workspace` at the end makes a new one. Drag the sidebar's edge to
+make it wider or narrower; `width` under `[sidebar]` sets the size it starts
+with.
 
 Mouse: the wheel scrolls back; a click selects a tab in the tab row or the
 sidebar, or focuses a pane; dragging a border resizes; dragging inside a pane selects text and
