@@ -94,8 +94,12 @@ Copy mode: move with `h j k l`, arrows or page keys; `g` and `G` jump to the
 ends; `/` searches, `n` and `N` step through matches; `v` starts a selection,
 `y` copies it; `q` leaves.
 
-Mouse: the wheel scrolls back; a click selects a tab in the sidebar or focuses
-a pane; dragging a border resizes; dragging inside a pane selects text and
+The row above the panes lists the tabs of the current workspace. Click one to
+go to it, click `+` to open a new tab. The sidebar lists every workspace with
+its tabs; `+ workspace` at the end makes a new one.
+
+Mouse: the wheel scrolls back; a click selects a tab in the tab row or the
+sidebar, or focuses a pane; dragging a border resizes; dragging inside a pane selects text and
 copies it when you let go. Ctrl+click on a web link shows the whole address
 and opens it only if you press `y`. Hold Shift to use the terminal's own
 selection instead, or set `mouse = false`.
@@ -166,7 +170,8 @@ visible = true
 width = 24
 
 [theme]                                 # "#rrggbb", "default" or 0 to 255
-accent = 4
+accent = "#7aa2f7"                    # the selected tab
+accent_fg = "#161822"                 # text on it
 bar_fg = 15
 bar_bg = 236
 dim = 244

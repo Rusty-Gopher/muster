@@ -201,6 +201,8 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub accent: Color,
+    /// Text drawn on the accent colour.
+    pub accent_fg: Color,
     pub bar_fg: Color,
     pub bar_bg: Color,
     pub dim: Color,
@@ -250,7 +252,8 @@ impl Default for Config {
                 .filter_map(|(a, _, k, _)| Some((keys::parse(k)?, *a)))
                 .collect(),
             theme: Theme {
-                accent: Color::Indexed(12),
+                accent: Color::Rgb(Rgb(122, 162, 247)),
+                accent_fg: Color::Rgb(Rgb(22, 24, 34)),
                 bar_fg: Color::Indexed(15),
                 bar_bg: Color::Indexed(236),
                 dim: Color::Indexed(244),
@@ -560,6 +563,7 @@ impl Config {
                         })?;
                         match k.as_str() {
                             "accent" => c.theme.accent = col,
+                            "accent_fg" => c.theme.accent_fg = col,
                             "bar_fg" => c.theme.bar_fg = col,
                             "bar_bg" => c.theme.bar_bg = col,
                             "dim" => c.theme.dim = col,

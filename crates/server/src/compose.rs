@@ -98,6 +98,72 @@ fn mark(tab: &crate::state::Tab) -> Option<(char, Color)> {
     }
 }
 
+pub struct TabItem {
+    pub from: usize,
+    pub to: usize,
+    /// The tab it selects; `None` is the button that opens a new one.
+    pub tab: Option<usize>,
+    pub text: String,
+}
+
+const NEW_TAB: &str = " + ";
+
+/// What the tab row holds and where, so drawing and clicks agree.
+pub fn tabbar_items(s: &State) -> Vec<TabItem> {
+    let area = s.area();
+    let (x0, cols) = (area.x as usize, area.w as usize);
+    let Some(ws) = s.workspaces.get(s.ws) else {
+        return Vec::new();
+    };
+    let texts: Vec<String> = ws
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(ti, tab)| {
+            let state = mark(tab).map_or(String::new(), |(ch, _)| format!("{ch} "));
+            let prod = match tab.host().map(|h| s.config.host(h)) {
+                Some(st) if st.production => "PROD ",
+                _ => "",
+            };
+            format!(" {state}{} {prod}{} ", ti + 1, tab.label())
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(26)
+                .collect()
+        })
+        .collect();
+    let width = |t: &String| t.chars().count() + 1;
+    let room = cols.saturating_sub(NEW_TAB.len());
+    let mut first = 0;
+    while first < ws.active && texts[first..=ws.active].iter().map(width).sum::<usize>() > room {
+        first += 1;
+    }
+    let mut items = Vec::new();
+    let mut at = x0;
+    for (ti, text) in texts.into_iter().enumerate().skip(first) {
+        let to = at + text.chars().count();
+        if to + 1 > x0 + room {
+            break;
+        }
+        items.push(TabItem {
+            from: at,
+            to,
+            tab: Some(ti),
+            text,
+        });
+        at = to + 1;
+    }
+    if at + NEW_TAB.len() <= x0 + cols {
+        items.push(TabItem {
+            from: at,
+            to: at + NEW_TAB.len(),
+            tab: None,
+            text: NEW_TAB.into(),
+        });
+    }
+    items
+}
+
 pub fn compose(s: &State) -> Screen {
     let (w, h) = (s.size.0.max(1) as usize, s.size.1.max(1) as usize);
     let area = s.area();
@@ -165,7 +231,7 @@ pub fn compose(s: &State) -> Screen {
                     &mut lines[ry],
                     (rx + r.w as usize).saturating_sub(note.len()).max(rx),
                     &note,
-                    t.bar_fg,
+                    t.accent_fg,
                     t.accent,
                     0,
                 );
@@ -243,8 +309,37 @@ pub fn compose(s: &State) -> Screen {
     }
     screen.modes |= mouse;
 
+    if s.tabbar() {
+        let active = s.workspaces.get(s.ws).map(|w| w.active);
+        let bar = &mut lines[0];
+        fill(bar, x0, w, t.bar_bg);
+        for item in tabbar_items(s) {
+            let (fg, bg, attrs) = match item.tab {
+                None => (t.accent, t.bar_bg, attr::BOLD),
+                Some(ti) => {
+                    let style = s
+                        .workspaces
+                        .get(s.ws)
+                        .and_then(|w| w.tabs.get(ti))
+                        .and_then(|tab| tab.host())
+                        .map(|h| s.config.host(h))
+                        .unwrap_or_default();
+                    match (Some(ti) == active, style.production) {
+                        (true, true) => (Color::Indexed(15), Color::Indexed(1), attr::BOLD),
+                        (true, false) => (t.accent_fg, t.accent, attr::BOLD),
+                        (false, true) => (Color::Indexed(9), t.bar_bg, 0),
+                        (false, false) => (style.color.unwrap_or(t.bar_fg), t.bar_bg, 0),
+                    }
+                }
+            };
+            put(bar, item.from, &item.text, fg, bg, attrs);
+        }
+    }
+
     if x0 > 0 {
-        for (y, line) in lines.iter_mut().enumerate().take(rows) {
+        let side = h.saturating_sub(1);
+        let add_row = s.sidebar_rows().len() + 1;
+        for (y, line) in lines.iter_mut().enumerate().take(side) {
             fill(line, 0, x0 - 1, Color::Default);
             line[x0 - 1] = Cell {
                 ch: '│',
@@ -279,38 +374,34 @@ pub fn compose(s: &State) -> Screen {
                     } else {
                         style.color.unwrap_or(Color::Default)
                     };
-                    let (fg, bg) = if active {
-                        (
-                            t.bar_fg,
-                            if style.production {
-                                Color::Indexed(1)
-                            } else {
-                                t.accent
-                            },
-                        )
-                    } else {
-                        (plain, Color::Default)
+                    let (fg, bg) = match (active, style.production) {
+                        (true, true) => (Color::Indexed(15), Color::Indexed(1)),
+                        (true, false) => (t.accent_fg, t.accent),
+                        (false, _) => (plain, Color::Default),
                     };
                     if active {
                         fill(line, 1, x0 - 1, bg);
                     }
-                    put(line, 2, &label, fg, bg, 0);
+                    put(line, 3, &label, fg, bg, if active { attr::BOLD } else { 0 });
                     if let Some((ch, colour)) = mark(tab) {
                         line[1] = Cell {
                             ch,
-                            fg: if active { t.bar_fg } else { colour },
+                            fg: if active { fg } else { colour },
                             bg,
                             attrs: attr::BOLD,
                             ..Cell::default()
                         };
                     }
                 }
+                None if y == add_row => {
+                    put(line, 1, "+ workspace", t.dim, Color::Default, 0);
+                }
                 None => {}
             }
         }
     }
 
-    if h > rows {
+    if h > 1 {
         let bar = &mut lines[h - 1];
         fill(bar, 0, w, t.bar_bg);
         let mut at = 1;
@@ -335,33 +426,6 @@ pub fn compose(s: &State) -> Screen {
                 t.bar_bg,
                 attr::BOLD,
             );
-            for (ti, tab) in ws.tabs.iter().enumerate() {
-                let state = mark(tab).map_or(String::new(), |(ch, _)| ch.to_string());
-                let style = tab.host().map(|h| s.config.host(h)).unwrap_or_default();
-                let prod = if style.production { "PROD " } else { "" };
-                let label: String = format!(" {state}{} {prod}{} ", ti + 1, tab.label())
-                    .chars()
-                    .take(28)
-                    .collect();
-                let quiet = if style.production {
-                    Color::Indexed(9)
-                } else {
-                    style.color.unwrap_or(t.dim)
-                };
-                let (fg, bg) = if ti == ws.active {
-                    (
-                        t.bar_fg,
-                        if style.production {
-                            Color::Indexed(1)
-                        } else {
-                            t.accent
-                        },
-                    )
-                } else {
-                    (quiet, t.bar_bg)
-                };
-                at = put(bar, at, &label, fg, bg, 0);
-            }
         }
         let note = match (&s.message, s.awaiting_key, &s.ui) {
             (Some(m), _, _) => m.clone(),
@@ -370,6 +434,15 @@ pub fn compose(s: &State) -> Screen {
             (None, true, _) => format!("ctrl+{} -", s.config.prefix),
             _ => String::new(),
         };
+        if note.is_empty() && s.ui == Ui::Normal {
+            let hint = format!(
+                " ctrl+{} c new tab · v split · w workspaces · ? keys",
+                s.config.prefix
+            );
+            if at + hint.chars().count() < w {
+                put(bar, at, &hint, t.dim, t.bar_bg, 0);
+            }
+        }
         if !note.is_empty() {
             let room = w.saturating_sub(at + 2);
             let clipped: String = note.chars().take(room).collect();

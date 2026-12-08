@@ -357,12 +357,18 @@ impl State {
         } else {
             0
         };
+        let y = u16::from(self.tabbar());
         Rect {
             x,
-            y: 0,
+            y,
             w: (w - x).max(1),
-            h: h.saturating_sub(1).max(1),
+            h: h.saturating_sub(1 + y).max(1),
         }
+    }
+
+    /// The row of tabs above the panes; dropped when the screen is very short.
+    pub fn tabbar(&self) -> bool {
+        self.size.1 >= 6
     }
 
     pub fn relayout(&mut self) {
@@ -730,7 +736,7 @@ impl State {
                 Token::PasteTooLarge => {
                     self.message = Some("a paste larger than 16 MB was refused".into())
                 }
-                Token::Mouse(m) => self.mouse(m, &mut fx),
+                Token::Mouse(m) => self.mouse(m, spawn, &mut fx),
             }
         }
         fx
@@ -1357,7 +1363,7 @@ impl State {
         }
     }
 
-    fn mouse(&mut self, m: Mouse, fx: &mut Vec<Effect>) {
+    fn mouse(&mut self, m: Mouse, spawn: Spawn, fx: &mut Vec<Effect>) {
         if self.ui == Ui::Copy && m.button & 64 != 0 {
             let key = if m.button & 1 == 0 {
                 Key::Up
@@ -1376,9 +1382,31 @@ impl State {
             return;
         }
         let area = self.area();
+        if self.tabbar() && m.y == 0 && m.x >= area.x {
+            if !m.release && m.button == 0 {
+                let hit = crate::compose::tabbar_items(self)
+                    .into_iter()
+                    .find(|i| (i.from..i.to).contains(&(m.x as usize)))
+                    .map(|i| i.tab);
+                match hit {
+                    Some(Some(ti)) => {
+                        if let Some(w) = self.workspaces.get_mut(self.ws) {
+                            w.active = ti;
+                        }
+                    }
+                    Some(None) => self.run(Action::NewTab, spawn, fx),
+                    None => {}
+                }
+            }
+            return;
+        }
         if m.x < area.x {
             if !m.release && m.button == 0 {
-                match self.sidebar_rows().get(m.y as usize) {
+                let rows = self.sidebar_rows();
+                if m.y as usize == rows.len() + 1 {
+                    self.run(Action::NewWorkspace, spawn, fx);
+                }
+                match rows.get(m.y as usize) {
                     Some(SideRow::Workspace(w)) => self.ws = *w,
                     Some(SideRow::Tab(w, t)) => {
                         self.ws = *w;
@@ -1619,15 +1647,15 @@ mod tests {
             s.area(),
             Rect {
                 x: 24,
-                y: 0,
+                y: 1,
                 w: 76,
-                h: 29
+                h: 28
             }
         );
-        click(&mut s, 0, 30, 5);
+        click(&mut s, 0, 30, 6);
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[<0;7;6M");
         let (mut s, rx) = state(b"\x1b[?1000h");
-        click(&mut s, 0, 24, 0);
+        click(&mut s, 0, 24, 1);
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[M !!");
     }
 
@@ -1636,6 +1664,7 @@ mod tests {
         let (mut s, rx) = state(b"\x1b[?1000h\x1b[?1002h\x1b[?1006h");
         for (button, x, y) in [
             (0, 100, 5),
+            (0, 30, 0),
             (0, 500, 5),
             (0, 30, 29),
             (0, 30, 400),
@@ -1652,7 +1681,7 @@ mod tests {
         click(&mut s, 32, 30, 5);
         assert!(rx.try_recv().is_err());
         let (mut s, rx) = state(b"\x1b[?1003h\x1b[?1006h");
-        click(&mut s, 35, 30, 5);
+        click(&mut s, 35, 30, 6);
         assert_eq!(rx.try_recv().unwrap(), b"\x1b[<35;7;6M");
     }
 
@@ -1717,16 +1746,16 @@ mod tests {
                 release,
             })
         };
-        assert!(s.on_tokens(vec![m(0, 30, 0, false)], none).is_empty());
-        assert!(s.on_tokens(vec![m(32, 28, 1, false)], none).is_empty());
+        assert!(s.on_tokens(vec![m(0, 30, 1, false)], none).is_empty());
+        assert!(s.on_tokens(vec![m(32, 28, 2, false)], none).is_empty());
         assert!(s.selecting && s.copy.selection() == Some(((0, 6), (1, 4))));
         assert_eq!(
-            s.on_tokens(vec![m(0, 28, 1, true)], none),
+            s.on_tokens(vec![m(0, 28, 2, true)], none),
             vec![Effect::Copy("world\nsecon".into())]
         );
         assert!(!s.selecting && s.drag.is_none() && s.copy.anchor.is_none());
         assert!(
-            s.on_tokens(vec![m(0, 30, 0, false), m(0, 30, 0, true)], none)
+            s.on_tokens(vec![m(0, 30, 1, false), m(0, 30, 1, true)], none)
                 .is_empty()
         );
         assert!(rx.try_recv().is_err());
@@ -1743,7 +1772,7 @@ mod tests {
             Token::Mouse(Mouse {
                 button,
                 x,
-                y: 0,
+                y: 1,
                 release: false,
             })
         };
@@ -1754,7 +1783,7 @@ mod tests {
                     Token::Mouse(Mouse {
                         button: 0,
                         x: 34,
-                        y: 0,
+                        y: 1,
                         release: true
                     })
                 ],

@@ -85,7 +85,12 @@ fn start_server(session: &str) -> Result<UnixStream, String> {
         })
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let mut child = Command::new("/proc/self/exe")
+    // By its real path the server is named muster in ps; the link is the fallback after an upgrade.
+    let exe = std::env::current_exe()
+        .ok()
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| "/proc/self/exe".into());
+    let mut child = Command::new(exe)
         .args(["__server", session])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

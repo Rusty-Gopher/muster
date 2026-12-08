@@ -138,8 +138,10 @@ impl Client {
         self.keys(&format!("\x02{key}"));
     }
 
+    // The tab row and the status bar together.
     fn bar(&self) -> String {
-        self.screen.last().cloned().unwrap_or_default()
+        let top = self.screen.first().cloned().unwrap_or_default();
+        format!("{top} {}", self.screen.last().cloned().unwrap_or_default())
     }
 
     fn wait_bar(&mut self, needle: &str) {
@@ -295,9 +297,9 @@ fn tr_02_tr_03_tr_22_pane_environment() {
 fn tr_09_resize_reaches_the_program() {
     let s = server("tr09");
     let mut a = attach(&s, hello(80, 24));
-    assert_eq!(a.value("stty size"), "23 80");
+    assert_eq!(a.value("stty size"), "22 80");
     a.send(ClientMsg::Resize { cols: 50, rows: 10 });
-    assert_eq!(a.value("stty size"), "9 50");
+    assert_eq!(a.value("stty size"), "8 50");
     assert_eq!(a.screen.len(), 10);
 }
 
@@ -373,7 +375,7 @@ fn tr_21_second_client_takes_over() {
         ServerMsg::Detached("another client attached".into())
     );
     assert_eq!(b.value("echo $$"), pid);
-    assert_eq!(b.value("stty size"), "19 90");
+    assert_eq!(b.value("stty size"), "18 90");
 }
 
 #[test]
@@ -394,7 +396,7 @@ fn sr_04_messages_before_hello_and_garbage_do_nothing() {
         assert!(read_body(&mut raw).is_err());
     }
     assert_eq!(before, "ok");
-    assert_eq!(a.value("stty size"), "23 80");
+    assert_eq!(a.value("stty size"), "22 80");
     assert!(!a.text().contains("INJECTED"));
 }
 
@@ -622,7 +624,7 @@ fn tr_11_wheel_scrolls_back_and_a_key_returns() {
 #[test]
 fn tr_11_wheel_goes_to_a_full_screen_program() {
     let s = server("tr11b");
-    let mut a = attach(&s, hello(100, 12));
+    let mut a = attach(&s, hello(100, 13));
     a.keys("seq -f 'row%g' 1 200 | less\r");
     a.wait_for("row10");
     a.keys("\x1b[<65;10;5M\x1b[<65;10;5M");
@@ -634,21 +636,46 @@ fn tr_11_wheel_goes_to_a_full_screen_program() {
 fn fr_09_sidebar_lists_tabs_and_a_click_selects() {
     let s = server_with("fr09", "");
     let mut a = attach(&s, hello(100, 30));
-    assert_eq!(a.value("stty size"), "29 76");
+    assert_eq!(a.value("stty size"), "28 76");
     let first = a.value("echo $$");
     a.prefix("c");
     a.wait_bar(" 2 ");
     assert!(
         a.screen[0].starts_with(" main")
-            && a.screen[1].starts_with("  1 ")
-            && a.screen[2].starts_with("  2 ")
+            && a.screen[1].starts_with("   1 ")
+            && a.screen[2].starts_with("   2 ")
     );
     a.keys("\x1b[<0;5;2M\x1b[<0;5;2m");
     a.settle();
     assert_eq!(a.value("echo $$"), first);
     a.prefix("b");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 100");
+    assert_eq!(a.value("stty size"), "28 100");
+}
+
+#[test]
+fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
+    let s = server("fr04row");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    assert!(a.screen[0].starts_with(" 1 shell   +"), "{:?}", a.screen[0]);
+    let plus = a.screen[0].chars().position(|c| c == '+').unwrap() + 1;
+    a.keys(&format!("\x1b[<0;{plus};1M\x1b[<0;{plus};1m"));
+    a.wait_bar(" 2 shell   +");
+    assert_ne!(a.value("echo $$"), first);
+    a.keys("\x1b[<0;4;1M\x1b[<0;4;1m");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+    assert_eq!(list(&s), "main (current)\n  1 shell *\n  2 shell\n");
+
+    a.keys("cat -v\r");
+    a.settle();
+    a.keys("\x1b[<0;60;1M\x1b[<0;60;1m\x1b[<64;60;1M");
+    a.settle();
+    assert!(!a.text().contains("^["), "{}", a.text());
+    a.send(ClientMsg::Resize { cols: 100, rows: 5 });
+    a.settle();
+    assert!(!a.screen[0].contains(" + "), "{:?}", a.screen[0]);
 }
 
 #[test]
@@ -752,17 +779,17 @@ fn fr_05_split_focus_zoom_resize_close() {
     let s = server("fr05");
     let mut a = attach(&s, hello(100, 30));
     let left = a.value("echo $$");
-    assert_eq!(a.value("stty size"), "29 100");
+    assert_eq!(a.value("stty size"), "28 100");
     a.prefix("v");
     a.wait_for("│");
     let right = a.value("echo $$");
     assert_ne!(left, right);
-    assert_eq!(a.value("stty size"), "29 50");
+    assert_eq!(a.value("stty size"), "28 50");
     a.prefix("h");
     a.settle();
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (left.clone(), "29 49".to_string())
+        (left.clone(), "28 49".to_string())
     );
     a.prefix("-");
     a.wait_for("─");
@@ -771,7 +798,7 @@ fn fr_05_split_focus_zoom_resize_close() {
     assert_eq!(list(&s), "main (current)\n  1 shell (3 panes) *\n");
     a.prefix("z");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 100");
+    assert_eq!(a.value("stty size"), "28 100");
     assert!(!a.text().contains('│'));
     a.prefix("z");
     a.settle();
@@ -798,7 +825,7 @@ fn fr_05_split_focus_zoom_resize_close() {
     assert_eq!(list(&s), "main (current)\n  1 shell *\n");
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (left, "29 100".to_string())
+        (left, "28 100".to_string())
     );
 }
 
@@ -828,8 +855,8 @@ fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
     a.prefix("c");
     a.wait_bar(" 2 ");
     a.keys("printf '\\033]7717;state=working\\007'\r");
-    a.wait_bar("●2");
-    assert!(a.screen[2].starts_with(" ●2 "), "{:?}", a.screen[2]);
+    a.wait_bar("● 2");
+    assert!(a.screen[2].starts_with(" ● 2 "), "{:?}", a.screen[2]);
     assert_eq!(a.bells, 0);
     a.keys("clear; (sleep 1; printf '\\033]7717;state=blocked\\007SECRET-OUTPUT') &\r");
     a.prefix("1");
@@ -849,7 +876,7 @@ fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
     a.prefix("o");
     a.settle();
     a.keys("printf '\\033]7717;state=done\\007'\r");
-    a.wait_bar("✓2");
+    a.wait_bar("✓ 2");
     a.keys("printf '\\033]7717;state=root\\007\\033]7717;state=blocked;x\\007'\r");
     a.settle();
     assert_eq!(list(&s), "main (current)\n  1 shell\n  2 shell *\n");
@@ -1000,7 +1027,7 @@ fn fr_17_fr_18_fr_19_host_picker_disconnect_reconnect_and_production_mark() {
     a.keys("db\r");
     a.wait_for("FAKE-SSH 2 args: -- db-prod");
     a.wait_bar("2 PROD db-prod");
-    assert!(a.screen[0].ends_with(" PROD db-prod"), "{:?}", a.screen[0]);
+    assert!(a.screen[1].ends_with(" PROD db-prod"), "{:?}", a.screen[1]);
     assert_eq!(list(&s), "main (current)\n  1 shell\n  2 db-prod *\n");
 
     a.keys("exit\r");
@@ -1062,10 +1089,10 @@ fn fr_15_a_hidden_pane_that_prints_shows_an_activity_mark_that_fades() {
     a.wait_bar(" 2 ");
     a.keys("(sleep 1; echo late-output) &\r");
     a.prefix("1");
-    a.wait_bar("·2");
-    assert!(a.screen[2].starts_with(" ·2 "), "{:?}", a.screen[2]);
+    a.wait_bar("· 2");
+    assert!(a.screen[2].starts_with(" · 2 "), "{:?}", a.screen[2]);
     let start = Instant::now();
-    while a.bar().contains("·2") {
+    while a.bar().contains("· 2") {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "mark never faded"
@@ -1083,12 +1110,12 @@ fn fr_29_fr_25_swap_rename_pane_and_go_to_picker() {
     a.prefix("v");
     a.wait_for("│");
     let right = a.value("echo $$");
-    assert_eq!(a.value("stty size"), "29 50");
+    assert_eq!(a.value("stty size"), "28 50");
     a.prefix("H");
     a.settle();
     assert_eq!(
         (a.value("echo $$"), a.value("stty size")),
-        (right.clone(), "29 49".to_string())
+        (right.clone(), "28 49".to_string())
     );
     a.prefix("l");
     a.settle();
@@ -1127,10 +1154,10 @@ fn fr_08_dragging_a_border_resizes_and_dragging_in_a_pane_copies() {
     let mut a = attach(&s, hello(100, 30));
     a.prefix("v");
     a.wait_for("│");
-    assert_eq!(a.value("stty size"), "29 50");
+    assert_eq!(a.value("stty size"), "28 50");
     a.keys("\x1b[<0;50;10M\x1b[<32;40;10M\x1b[<32;31;12M\x1b[<0;31;12m");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 69");
+    assert_eq!(a.value("stty size"), "28 69");
     a.keys("clear; echo pick-this-text\r");
     a.wait_for("pick-this-text\n");
     let row = a
@@ -1379,7 +1406,7 @@ fn tr_18_sr_11_ctrl_click_shows_the_whole_link_and_opens_it_only_on_yes() {
     a.keys("n");
     a.settle();
     assert!(!d.join("opened").exists() && !a.text().contains("open this link?"));
-    a.keys("\x1b[<16;30;1M");
+    a.keys("\x1b[<16;30;2M");
     a.wait_for("open this link?");
     let shown: String = a.screen.iter().map(|l| l.trim()).collect();
     assert!(shown.contains(&long), "{shown}");
@@ -1419,7 +1446,7 @@ fn tr_13_an_injected_parser_fault_closes_one_pane_and_the_others_continue() {
 #[test]
 fn tr_04_full_screen_programs_draw_take_keys_and_give_the_screen_back() {
     let s = server("tr04");
-    let mut a = attach(&s, hello(100, 20));
+    let mut a = attach(&s, hello(100, 21));
     std::fs::write(
         s.dir.join("notes.txt"),
         (1..=200)
@@ -1734,5 +1761,5 @@ fn sr_04_a_replaced_client_cannot_resize_the_session() {
     let mut b = attach(&s, hello(90, 20));
     b.settle();
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(b.value("stty size"), "19 90");
+    assert_eq!(b.value("stty size"), "18 90");
 }
