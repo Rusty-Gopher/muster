@@ -65,7 +65,15 @@ fn open(session: &str, name: &str) -> Result<String, String> {
         Some(ServerMsg::Info(text)) => text
             .strip_prefix("error: ")
             .map_or(Ok(text.clone()), |e| Err(e.to_string())),
-        _ => Err("the server did not answer".into()),
+        _ => Err(no_answer()),
+    }
+}
+
+fn no_answer() -> String {
+    if std::env::var_os("MUSTER").is_some() {
+        "the server takes no commands from programs inside its own panes; run this in a terminal outside muster".into()
+    } else {
+        "the server did not answer".into()
     }
 }
 
@@ -169,7 +177,7 @@ fn list(session: &str) -> Result<String, String> {
         .and_then(|b| ServerMsg::decode(&b).ok())
     {
         Some(ServerMsg::Info(text)) => Ok(text.trim_end().to_string()),
-        _ => Err("the server did not answer".into()),
+        _ => Err(no_answer()),
     }
 }
 

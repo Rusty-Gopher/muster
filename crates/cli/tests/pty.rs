@@ -841,7 +841,7 @@ fn sr_03_a_process_inside_a_pane_cannot_reach_the_socket() {
     let mut a = attach(&s, hello(100, 30));
     let bin = env!("CARGO_BIN_EXE_muster");
     let out = s.dir.join("out");
-    a.keys(&format!("env -u MUSTER {bin} ls > {0}1 2>&1; (setsid env -u MUSTER {bin} ls > {0}2 2>&1 &); (setsid env -u MUSTER {bin} kill-server > {0}3 2>&1 &); sleep 1; echo fin$((1+1))\r", out.display()));
+    a.keys(&format!("env -u MUSTER {bin} ls > {0}1 2>&1; (setsid env -u MUSTER {bin} ls > {0}2 2>&1 &); (setsid env -u MUSTER {bin} kill-server > {0}3 2>&1 &); {bin} ls > {0}4 2>&1; sleep 1; echo fin$((1+1))\r", out.display()));
     a.wait_for("fin2");
     for n in 1..=2 {
         let text = std::fs::read_to_string(format!("{}{n}", out.display())).unwrap();
@@ -850,6 +850,11 @@ fn sr_03_a_process_inside_a_pane_cannot_reach_the_socket() {
             "{n}: {text}"
         );
     }
+    let told = std::fs::read_to_string(format!("{}4", out.display())).unwrap();
+    assert!(
+        told.contains("inside its own panes") && !told.contains("main"),
+        "{told}"
+    );
     assert_eq!(list(&s), "main (current)\n  1 shell *\n");
     assert_eq!(a.value("echo alive"), "alive");
 }
