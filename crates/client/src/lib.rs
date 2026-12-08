@@ -169,11 +169,18 @@ fn read_keys(w: &Mutex<UnixStream>) {
     }
 }
 
+/// The client holds every keystroke and frame, so it leaves no core dump either (SR-6).
+fn harden() -> std::io::Result<()> {
+    rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)?;
+    Ok(())
+}
+
 /// Attaches this terminal to the server. Returns the line to show afterwards.
 pub fn attach(mut stream: UnixStream) -> Result<String, String> {
     if !isatty(stdin()) || !isatty(stdout()) {
         return Err("muster needs a terminal".into());
     }
+    harden().map_err(|e| format!("cannot make the client non-dumpable: {e}"))?;
     let (cols, rows) = size().ok_or("cannot read the terminal size")?;
     let saved = tcgetattr(stdin()).map_err(|e| e.to_string())?;
     let mut raw = saved.clone();
@@ -282,6 +289,15 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sr_06_the_client_is_not_dumpable() {
+        harden().unwrap();
+        assert_eq!(
+            rustix::process::dumpable_behavior().unwrap(),
+            rustix::process::DumpableBehavior::NotDumpable
+        );
+    }
 
     #[test]
     fn tr_14_probe_reads_colours_and_kitty() {

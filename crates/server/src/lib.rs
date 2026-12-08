@@ -450,7 +450,8 @@ pub fn run(session: &str) -> Result<(), String> {
         }
         let sh = sh.clone();
         std::thread::spawn(move || {
-            handle(&sh, stream);
+            // A fault while serving one client must still give its slot back.
+            guarded(|| handle(&sh, stream));
             sh.connections.fetch_sub(1, Ordering::SeqCst);
         });
     }
