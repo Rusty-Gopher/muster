@@ -120,7 +120,7 @@ fn attach(session: &str, start: bool) -> Result<String, String> {
     }
     let path = sock(session)?;
     let stream = match UnixStream::connect(&path) {
-        Ok(s) if start && doctor::older_than_this_binary(&path) => switch_build(s, session)?,
+        Ok(_) if start && doctor::older_than_this_binary(&path) => switch_build(session)?,
         Ok(s) => s,
         Err(_) if start => start_server(session)?,
         Err(_) => return Err("no server is running".into()),
@@ -129,11 +129,14 @@ fn attach(session: &str, start: bool) -> Result<String, String> {
 }
 
 /// After an upgrade the old server keeps running; only the user may end it.
-fn switch_build(mut old: UnixStream, session: &str) -> Result<UnixStream, String> {
+fn switch_build(session: &str) -> Result<UnixStream, String> {
     use std::io::{BufRead, IsTerminal};
     let stdin = std::io::stdin();
+    let path = sock(session)?;
+    // Connect only after the answer: the server drops a connection that stays silent.
+    let connect = || UnixStream::connect(&path).map_err(|_| "no server is running".to_string());
     if !stdin.is_terminal() {
-        return Ok(old);
+        return connect();
     }
     eprint!(
         "muster: this session was started by an older build.\n  Enter  attach to it as it is\n  r      restart it with the new build; everything running in it is closed\n> "
@@ -141,12 +144,11 @@ fn switch_build(mut old: UnixStream, session: &str) -> Result<UnixStream, String
     let mut answer = String::new();
     let _ = stdin.lock().read_line(&mut answer);
     if answer.trim() != "r" {
-        return Ok(old);
+        return connect();
     }
-    old.write_all(&ClientMsg::KillServer.encode())
+    connect()?
+        .write_all(&ClientMsg::KillServer.encode())
         .map_err(|e| e.to_string())?;
-    drop(old);
-    let path = sock(session)?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while UnixStream::connect(&path).is_ok() {
         if Instant::now() > deadline {
