@@ -38,8 +38,10 @@ is never dead.
 
 ### Upgrade
 
-Run `make install` again. Running panes stay on the old build until `muster kill-server`;
-`muster doctor` says when that is the case. If the new build speaks another
+Run `make install` again. A session that is already running stays on the old
+build. The next `muster` says so and asks: Enter attaches to it as it is, `r`
+restarts it with the new build and closes everything running in it.
+`muster doctor` shows the same state. If the new build speaks another
 protocol, `muster` says so and leaves the panes alone.
 
 ### Remove

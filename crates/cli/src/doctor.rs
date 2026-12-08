@@ -51,7 +51,7 @@ fn sysctl(path: &str) -> Option<i64> {
 }
 
 // The server hides /proc/<pid>/exe from us, so compare ages instead.
-fn older_than_this_binary(sock: &Path) -> bool {
+pub fn older_than_this_binary(sock: &Path) -> bool {
     let started = std::fs::metadata(sock).and_then(|m| m.modified());
     let installed = std::fs::metadata("/proc/self/exe").and_then(|m| m.modified());
     matches!((started, installed), (Ok(s), Ok(i)) if s < i)

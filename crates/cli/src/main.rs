@@ -118,12 +118,43 @@ fn attach(session: &str, start: bool) -> Result<String, String> {
     if std::env::var_os("MUSTER").is_some() {
         return Err("already inside muster".into());
     }
-    let stream = match UnixStream::connect(sock(session)?) {
+    let path = sock(session)?;
+    let stream = match UnixStream::connect(&path) {
+        Ok(s) if start && doctor::older_than_this_binary(&path) => switch_build(s, session)?,
         Ok(s) => s,
         Err(_) if start => start_server(session)?,
         Err(_) => return Err("no server is running".into()),
     };
     muster_client::attach(stream)
+}
+
+/// After an upgrade the old server keeps running; only the user may end it.
+fn switch_build(mut old: UnixStream, session: &str) -> Result<UnixStream, String> {
+    use std::io::{BufRead, IsTerminal};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Ok(old);
+    }
+    eprint!(
+        "muster: this session was started by an older build.\n  Enter  attach to it as it is\n  r      restart it with the new build; everything running in it is closed\n> "
+    );
+    let mut answer = String::new();
+    let _ = stdin.lock().read_line(&mut answer);
+    if answer.trim() != "r" {
+        return Ok(old);
+    }
+    old.write_all(&ClientMsg::KillServer.encode())
+        .map_err(|e| e.to_string())?;
+    drop(old);
+    let path = sock(session)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while UnixStream::connect(&path).is_ok() {
+        if Instant::now() > deadline {
+            return Err("the old server did not stop".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    start_server(session)
 }
 
 fn list(session: &str) -> Result<String, String> {
