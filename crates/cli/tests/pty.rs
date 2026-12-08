@@ -797,6 +797,7 @@ fn sr_08_pane_clipboard_write_follows_the_config_and_read_is_denied() {
     let mut a = attach(&s, hello(100, 12));
     a.keys("printf '\\033]52;c;?\\007'; printf '\\033]52;c;ZnJvbS1wYW5l\\007'\r");
     assert_eq!(wait_file(&d.join("clip")), "from-pane");
+    a.wait_bar("set the clipboard (9 characters)");
     assert_eq!(a.value("echo still-here"), "still-here");
 
     let d2 = dir("sr08off");
@@ -805,7 +806,7 @@ fn sr_08_pane_clipboard_write_follows_the_config_and_read_is_denied() {
     b.keys("printf '\\033]52;c;ZnJvbS1wYW5l\\007'; echo fin$((1+1))\r");
     b.wait_for("fin2");
     std::thread::sleep(Duration::from_millis(400));
-    assert!(!d2.join("clip").exists());
+    assert!(!d2.join("clip").exists() && !b.text().contains("set the clipboard"));
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::remove_dir_all(&d2).unwrap();
 }

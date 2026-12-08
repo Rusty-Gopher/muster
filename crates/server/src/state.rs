@@ -559,11 +559,20 @@ impl State {
             out.redraw = true;
             out.bell = s == Status::Blocked && hidden && bell_on;
             pane.status = s;
-            if let Some(name) = label.filter(|_| out.bell) {
+            if let Some(name) = label.as_ref().filter(|_| out.bell) {
                 self.message = Some(format!("waiting for you: {name}"));
             }
         }
         out.copy = notes.copy.filter(|_| allow);
+        // Said every time, so a program cannot replace the clipboard unseen.
+        if let Some(text) = &out.copy {
+            self.message = Some(format!(
+                "a program in {} set the clipboard ({} characters)",
+                label.unwrap_or_default(),
+                text.chars().count()
+            ));
+            out.redraw = true;
+        }
         out
     }
 

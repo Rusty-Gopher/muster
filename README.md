@@ -145,7 +145,10 @@ closes it. A new tab or split made from an SSH pane is a local shell.
 Hosts can be coloured or marked as production in the config. A production
 host is shown in red with `PROD` in the tab row and on the
 pane itself. Programs on a remote host cannot set your clipboard unless you
-allow it for that host.
+allow it for that host. That rule covers hosts opened through the host
+picker. An `ssh` you type yourself in a local shell counts as a local
+program, which may set the clipboard unless `osc52_write = false`. Every time
+a program sets the clipboard, a message on the last row says so.
 
 ## Workspace files
 
