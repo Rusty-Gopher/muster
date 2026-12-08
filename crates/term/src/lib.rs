@@ -218,10 +218,24 @@ pub struct Notes {
     pub status: Option<Status>,
 }
 
+/// Characters that draw nothing or reorder the text around them, so a label cannot read as something else.
+fn unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
 /// Makes pane-chosen text safe to show (SR-10).
 pub fn clean_label(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !unseen(*c))
         .take(MAX_TITLE)
         .collect()
 }
@@ -805,6 +819,14 @@ mod tests {
         assert_eq!(t.chars().count(), MAX_TITLE);
         assert!(t.starts_with("abcx") && !t.chars().any(char::is_control));
         assert_eq!(clean_label("ok\x1b[31m\r\n\x07"), "ok[31m");
+    }
+
+    #[test]
+    fn sr_10_titles_lose_direction_overrides_and_zero_width_characters() {
+        let mut p = Pane::new(80, 24, 100);
+        p.feed("\x1b]0;pay\u{202e}gpj.exe\u{200b}\u{2066}\u{feff} ok\u{e9}\x07".as_bytes());
+        assert_eq!(p.notes.title.as_deref(), Some("paygpj.exe ok\u{e9}"));
+        assert_eq!(clean_label("\u{200f}\u{61c}\u{ad}\u{2069}"), "");
     }
 
     #[test]
