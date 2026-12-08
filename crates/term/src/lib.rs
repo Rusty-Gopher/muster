@@ -21,6 +21,8 @@ const MAX_REPLIES_PER_FEED: usize = 4096;
 const MAX_OSC: usize = 4096;
 const MAX_TITLE: usize = 64;
 const MAX_COPY: usize = 100_000;
+/// A clipboard string in base64, with room for its header.
+const MAX_COPY_OSC: usize = MAX_COPY / 3 * 4 + 64;
 const SYNC_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
 const SYNC_ON: u64 = u64::from_be_bytes(*b"\x1b[?2026h");
 const SYNC_OFF: u64 = u64::from_be_bytes(*b"\x1b[?2026l");
@@ -90,6 +92,11 @@ impl Guard {
                 (Guard::Osc(_), _) => osc.resize(MAX_STATUS + 1, 0),
                 _ => {}
             }
+            let limit = if osc.starts_with(b"52;") {
+                MAX_COPY_OSC
+            } else {
+                MAX_OSC
+            };
             let (next, keep) = match (*self, b) {
                 (Guard::Ground, 0x1b) => (Guard::Esc, true),
                 (Guard::Ground, _) => (Guard::Ground, true),
@@ -98,7 +105,7 @@ impl Guard {
                 (Guard::Esc, _) => (Guard::Ground, true),
                 (Guard::Osc(_), 0x07 | 0x18 | 0x1a) => (Guard::Ground, true),
                 (Guard::Osc(n), 0x1b) => (Guard::OscEsc(n), true),
-                (Guard::Osc(n), _) if n >= MAX_OSC => {
+                (Guard::Osc(n), _) if n >= limit => {
                     out.push(0x18);
                     (Guard::Drop, false)
                 }
@@ -807,6 +814,23 @@ mod tests {
         assert_eq!(p.notes.copy.take().as_deref(), Some("hello"));
         assert!(p.feed(b"\x1b]52;c;?\x07").is_empty());
         assert_eq!(p.notes.copy, None);
+    }
+
+    #[test]
+    fn sr_08_a_copy_up_to_the_cap_is_kept_and_a_larger_one_is_cut_off() {
+        let mut p = Pane::new(80, 24, 100);
+        p.feed(format!("\x1b]52;c;{}\x07", "YWFh".repeat(33_333)).as_bytes());
+        assert_eq!(p.notes.copy.take().map(|t| t.len()), Some(99_999));
+        p.feed(format!("\x1b]52;c;{}\x07visible", "YWFh".repeat(50_000)).as_bytes());
+        assert_eq!(p.notes.copy, None);
+        assert_eq!(text(&p).trim(), "visible");
+        p.feed(format!("\x1b]0;52;{}\x07", "A".repeat(50_000)).as_bytes());
+        assert!(
+            p.notes
+                .title
+                .as_deref()
+                .is_none_or(|t| t.len() <= MAX_TITLE)
+        );
     }
 
     #[test]
