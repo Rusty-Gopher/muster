@@ -1550,7 +1550,10 @@ impl State {
             return;
         }
         if m.x < area.x {
-            let row = m.y as usize;
+            // Row 0 is the heading.
+            let Some(row) = (m.y as usize).checked_sub(1) else {
+                return;
+            };
             if !m.release && m.button == 0 {
                 if row == self.workspaces.len() + 1 {
                     self.new_workspace(String::new(), spawn);

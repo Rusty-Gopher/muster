@@ -640,20 +640,21 @@ fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     a.prefix("c");
     a.wait_bar(" 2 ");
     let side = |a: &Client, y: usize| a.screen[y].chars().take(23).collect::<String>();
-    assert!(side(&a, 0).starts_with(" main") && side(&a, 0).ends_with(" 2 "));
-    assert!(side(&a, 1).trim().is_empty() && side(&a, 2).starts_with(" + workspace"));
-    a.keys("\x1b[<0;5;3M\x1b[<0;5;3m");
+    assert!(side(&a, 0).starts_with(" WORKSPACES"));
+    assert!(side(&a, 1).starts_with(" main") && side(&a, 1).ends_with(" 2 "));
+    assert!(side(&a, 2).trim().is_empty() && side(&a, 3).starts_with(" + workspace"));
+    a.keys("\x1b[<0;5;1M\x1b[<0;5;1m\x1b[<0;5;4M\x1b[<0;5;4m");
     a.wait_for(" ws 2");
     assert_eq!(
         list(&s),
         "main\n  1 shell\n  2 shell *\nws 2 (current)\n  1 shell *\n"
     );
-    assert!(side(&a, 1).ends_with(" 1 ") && side(&a, 3).starts_with(" + workspace"));
-    a.keys("\x1b[<0;5;1M\x1b[<0;5;1m");
+    assert!(side(&a, 2).ends_with(" 1 ") && side(&a, 4).starts_with(" + workspace"));
+    a.keys("\x1b[<0;5;2M\x1b[<0;5;2m");
     a.settle();
     assert!(list(&s).starts_with("main (current)"));
     std::thread::sleep(Duration::from_millis(500));
-    a.keys("\x1b[<0;5;2M\x1b[<0;5;2m\x1b[<0;5;2M\x1b[<0;5;2m");
+    a.keys("\x1b[<0;5;3M\x1b[<0;5;3m\x1b[<0;5;3M\x1b[<0;5;3m");
     a.wait_bar("rename workspace");
     a.keys("\x7f\x7f\x7f\x7fapi\r");
     a.wait_for(" api");
@@ -918,7 +919,7 @@ fn fr_10_fr_11_fr_12_fr_13_status_marks_jump_and_bell() {
     a.wait_bar(" 2 ");
     a.keys("printf '\\033]7717;state=working\\007'\r");
     a.wait_bar("● 2");
-    assert!(a.screen[0].chars().take(23).any(|c| c == '●'));
+    assert!(a.screen[1].chars().take(23).any(|c| c == '●'));
     assert_eq!(a.bells, 0);
     a.keys("clear; (sleep 1; printf '\\033]7717;state=blocked\\007SECRET-OUTPUT') &\r");
     a.prefix("1");
@@ -1152,7 +1153,7 @@ fn fr_15_a_hidden_pane_that_prints_shows_an_activity_mark_that_fades() {
     a.keys("(sleep 1; echo late-output) &\r");
     a.prefix("1");
     a.wait_bar("· 2");
-    assert!(a.screen[0].chars().take(23).any(|c| c == '·'));
+    assert!(a.screen[1].chars().take(23).any(|c| c == '·'));
     let start = Instant::now();
     while a.bar().contains("· 2") {
         assert!(

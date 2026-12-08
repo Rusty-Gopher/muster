@@ -100,7 +100,7 @@ The row above the panes lists the tabs of the current workspace. Click one to
 go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
 new tab. A right click on a tab or a workspace opens a short menu: rename,
 move, new, close. Esc or a click elsewhere leaves a menu or a question
-without changing anything. The sidebar lists the workspaces, each with its
+without changing anything. The sidebar lists the workspaces under a heading, each with its
 number of tabs and the most urgent mark among them. Click one to go to it,
 click it twice to rename it, click `+ workspace` to make a new one. There is no status bar:
 the last row belongs to the panes, and a question or a message is drawn over

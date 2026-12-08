@@ -352,7 +352,7 @@ pub fn compose(s: &State) -> Screen {
 
     if x0 > 0 {
         let side = h;
-        let add_row = s.workspaces.len() + 1;
+        let add_row = s.workspaces.len() + 2;
         for (y, line) in lines.iter_mut().enumerate().take(side) {
             fill(line, 0, x0 - 1, Color::Default);
             line[x0 - 1] = Cell {
@@ -360,8 +360,11 @@ pub fn compose(s: &State) -> Screen {
                 fg: t.dim,
                 ..Cell::default()
             };
-            if let Some(ws) = s.workspaces.get(y) {
-                let current = y == s.ws;
+            if y == 0 {
+                fill(line, 0, x0 - 1, t.bar_bg);
+                put(line, 1, "WORKSPACES", t.dim, t.bar_bg, attr::BOLD);
+            } else if let Some(ws) = s.workspaces.get(y - 1) {
+                let current = y - 1 == s.ws;
                 let (fg, bg) = if current {
                     (t.accent_fg, t.accent)
                 } else {
