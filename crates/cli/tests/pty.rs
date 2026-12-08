@@ -668,6 +668,12 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     assert_eq!(a.value("echo $$"), first);
     assert_eq!(list(&s), "main (current)\n  1 shell *\n  2 shell\n");
 
+    a.keys("\x1b[<0;4;1M\x1b[<0;4;1m\x1b[<0;4;1M\x1b[<0;4;1m");
+    a.wait_bar("rename tab:");
+    a.keys("notes\r");
+    a.wait_bar(" 1 notes ");
+    assert_eq!(list(&s), "main (current)\n  1 notes *\n  2 shell\n");
+
     a.keys("cat -v\r");
     a.settle();
     a.keys("\x1b[<0;60;1M\x1b[<0;60;1m\x1b[<64;60;1M");

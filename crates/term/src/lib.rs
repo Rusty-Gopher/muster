@@ -21,6 +21,9 @@ const MAX_REPLIES_PER_FEED: usize = 4096;
 const MAX_OSC: usize = 4096;
 const MAX_TITLE: usize = 64;
 const MAX_COPY: usize = 100_000;
+const SYNC_WAIT: std::time::Duration = std::time::Duration::from_millis(150);
+const SYNC_ON: u64 = u64::from_be_bytes(*b"\x1b[?2026h");
+const SYNC_OFF: u64 = u64::from_be_bytes(*b"\x1b[?2026l");
 const MAX_LINK: usize = 2048;
 /// The terminal-state crate indexes past the end of a one-column grid when a wide character arrives.
 const MIN_COLS: u16 = 2;
@@ -187,6 +190,11 @@ pub struct Pane {
     osc: Vec<u8>,
     status_window: Option<Instant>,
     status_count: u32,
+    /// The last bytes seen, to spot where a synchronized frame opens and closes.
+    recent: u64,
+    sync_until: Option<Instant>,
+    /// The screen as it was when the frame opened; shown until it closes.
+    held: Option<Snapshot>,
     scrollback: usize,
     kitty: bool,
     pub palette: Palette,
@@ -261,6 +269,9 @@ impl Pane {
             osc: Vec::new(),
             status_window: None,
             status_count: 0,
+            recent: 0,
+            sync_until: None,
+            held: None,
             scrollback,
             kitty: false,
             palette: Palette::default(),
@@ -288,6 +299,9 @@ impl Pane {
                 self.notes.status = Some(s);
             }
         }
+        if self.sync_until.is_some_and(|d| d <= Instant::now()) {
+            self.end_sync();
+        }
         let mut rest = clean.as_slice();
         while !rest.is_empty() {
             let ascii = rest
@@ -296,25 +310,50 @@ impl Pane {
                 .unwrap_or(rest.len());
             // A mark joins the cell beside the cursor, so each non-ASCII character is parsed
             // alone and that cell is checked before anything can move the cursor away.
-            let n = if ascii > 0 {
-                ascii
+            let (n, edge) = if ascii > 0 {
+                self.frame_edge(&rest[..ascii])
             } else {
-                1 + rest[1..]
+                self.recent = 0;
+                let n = 1 + rest[1..]
                     .iter()
                     .take(3)
                     .take_while(|b| (0x80..0xc0).contains(*b))
-                    .count()
+                    .count();
+                (n, None)
             };
-            let in_frame = self.parser.sync_bytes_count() > 0;
             self.parser.advance(&mut self.term, &rest[..n]);
-            if in_frame && self.parser.sync_bytes_count() == 0 {
-                self.trim_all_marks();
-            } else if ascii == 0 {
+            // The parser must never hold bytes back: held bytes are replayed in one piece,
+            // past the check below. The frame is kept by `held` instead.
+            if self.parser.sync_timeout().sync_timeout().is_some() {
+                self.parser.stop_sync(&mut self.term);
+            }
+            if ascii == 0 {
                 self.trim_marks_at_cursor();
+            }
+            match edge {
+                Some(true) if self.sync_until.is_none() => {
+                    self.held = Some(self.live());
+                    self.sync_until = Some(Instant::now() + SYNC_WAIT);
+                }
+                Some(false) => (self.held, self.sync_until) = (None, None),
+                _ => {}
             }
             rest = &rest[n..];
         }
         self.drain()
+    }
+
+    /// How many of these bytes to parse next, and whether a frame opens or closes right after.
+    fn frame_edge(&mut self, ascii: &[u8]) -> (usize, Option<bool>) {
+        for (i, b) in ascii.iter().enumerate() {
+            self.recent = self.recent << 8 | *b as u64;
+            match self.recent {
+                SYNC_ON => return (i + 1, Some(true)),
+                SYNC_OFF => return (i + 1, Some(false)),
+                _ => {}
+            }
+        }
+        (ascii.len(), None)
     }
 
     fn trim_cell(&mut self, line: Line, col: usize) {
@@ -330,15 +369,6 @@ impl Pane {
         let last = self.term.columns() - 1;
         for back in 0..3 {
             self.trim_cell(p.line, p.column.0.min(last).saturating_sub(back));
-        }
-    }
-
-    fn trim_all_marks(&mut self) {
-        let (top, bottom) = (self.term.topmost_line().0, self.term.bottommost_line().0);
-        for line in top..=bottom {
-            for col in 0..self.term.columns() {
-                self.trim_cell(Line(line), col);
-            }
         }
     }
 
@@ -390,13 +420,11 @@ impl Pane {
 
     /// When an unfinished synchronized frame must be shown anyway (TR-23).
     pub fn sync_deadline(&self) -> Option<Instant> {
-        self.parser.sync_timeout().sync_timeout()
+        self.sync_until
     }
 
-    pub fn end_sync(&mut self) -> Vec<u8> {
-        self.parser.stop_sync(&mut self.term);
-        self.trim_all_marks();
-        self.drain()
+    pub fn end_sync(&mut self) {
+        (self.held, self.sync_until) = (None, None);
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
@@ -404,6 +432,7 @@ impl Pane {
             cols: cols.max(MIN_COLS) as usize,
             rows: rows.max(1) as usize,
         });
+        self.held = None;
     }
 
     /// Tells the pane whether the outer terminal has the kitty keyboard protocol.
@@ -555,6 +584,15 @@ impl Pane {
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        match (&self.held, self.sync_until) {
+            (Some(held), Some(until)) if Instant::now() < until && self.offset() == 0 => {
+                held.clone()
+            }
+            _ => self.live(),
+        }
+    }
+
+    fn live(&self) -> Snapshot {
         let cols = self.term.columns();
         let rows = self.term.screen_lines();
         let mut lines = vec![vec![Cell::default(); cols]; rows];
@@ -896,6 +934,52 @@ mod tests {
         assert!(p.sync_deadline().is_none());
     }
 
+    #[test]
+    fn tr_23_a_frame_is_hidden_until_it_closes_even_when_split_across_reads() {
+        let mut p = Pane::new(20, 3, 100);
+        p.feed(b"one\x1b[?20");
+        p.feed(b"26h two");
+        assert_eq!(text(&p).trim(), "one");
+        let first = p.sync_deadline();
+        p.feed(b"\x1b[?2026h three");
+        assert_eq!(
+            p.sync_deadline(),
+            first,
+            "a second opening must not push the deadline"
+        );
+        p.feed(b"\x1b[?2026");
+        assert_eq!(text(&p).trim(), "one");
+        p.feed(b"l");
+        assert_eq!(text(&p).trim(), "one two three");
+        assert!(p.sync_deadline().is_none());
+
+        p.feed(b"\x1b[?2026h four");
+        std::thread::sleep(SYNC_WAIT + std::time::Duration::from_millis(20));
+        assert_eq!(text(&p).trim(), "one two three four");
+        p.feed(b"!");
+        assert!(p.sync_deadline().is_none());
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release --ignored --nocapture"]
+    fn nfr_4_frames_stay_cheap_with_a_full_scrollback() {
+        let mut p = Pane::new(230, 60, 4000);
+        for i in 0..6000 {
+            p.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let rule = "─".repeat(220);
+        let frame =
+            format!("\x1b[?2026h\x1b[55;1H{rule}\r\n> typed text\x1b[K\r\n{rule}\x1b[?2026l");
+        let start = Instant::now();
+        for _ in 0..2000 {
+            p.feed(frame.as_bytes());
+            p.snapshot();
+        }
+        let each = start.elapsed() / 2000;
+        println!("one frame with snapshot: {each:?}");
+        assert!(each < std::time::Duration::from_millis(1), "{each:?}");
+    }
+
     fn max_marks(p: &Pane) -> usize {
         let mut most = 0;
         for line in p.term.topmost_line().0..=p.term.bottommost_line().0 {
@@ -930,7 +1014,8 @@ mod tests {
                 .flatten()
                 .filter(|c| c.comb[0] == '\u{301}')
                 .count(),
-            1
+            3,
+            "the two piles still on screen keep a few marks each, and the new cell has its one"
         );
     }
 

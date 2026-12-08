@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
 const MAX_NAME: usize = 64;
 const MAX_TABS: usize = 64;
 const MAX_PANES: usize = 16;
@@ -325,6 +327,8 @@ pub struct State {
     pub env: Vec<(String, String)>,
     pub copy: Copy,
     pub drag: Option<Drag>,
+    /// The tab last clicked and when, to tell a double click.
+    last_click: Option<(usize, usize, Instant)>,
     /// A mouse selection is being drawn.
     pub selecting: bool,
 }
@@ -345,6 +349,7 @@ impl State {
             env: Vec::new(),
             copy: Copy::default(),
             drag: None,
+            last_click: None,
             selecting: false,
         }
     }
@@ -1363,6 +1368,23 @@ impl State {
         }
     }
 
+    /// One click goes to the tab; a second one soon after asks for a new name.
+    fn click_tab(&mut self, wi: usize, ti: usize, spawn: Spawn, fx: &mut Vec<Effect>) {
+        let Some(w) = self.workspaces.get_mut(wi).filter(|w| ti < w.tabs.len()) else {
+            return;
+        };
+        w.active = ti;
+        self.ws = wi;
+        let now = Instant::now();
+        let again = self
+            .last_click
+            .is_some_and(|(w, t, at)| (w, t) == (wi, ti) && now.duration_since(at) < DOUBLE_CLICK);
+        self.last_click = (!again).then_some((wi, ti, now));
+        if again {
+            self.run(Action::RenameTab, spawn, fx);
+        }
+    }
+
     fn mouse(&mut self, m: Mouse, spawn: Spawn, fx: &mut Vec<Effect>) {
         if self.ui == Ui::Copy && m.button & 64 != 0 {
             let key = if m.button & 1 == 0 {
@@ -1389,11 +1411,7 @@ impl State {
                     .find(|i| (i.from..i.to).contains(&(m.x as usize)))
                     .map(|i| i.tab);
                 match hit {
-                    Some(Some(ti)) => {
-                        if let Some(w) = self.workspaces.get_mut(self.ws) {
-                            w.active = ti;
-                        }
-                    }
+                    Some(Some(ti)) => self.click_tab(self.ws, ti, spawn, fx),
                     Some(None) => self.run(Action::NewTab, spawn, fx),
                     None => {}
                 }
@@ -1408,10 +1426,7 @@ impl State {
                 }
                 match rows.get(m.y as usize) {
                     Some(SideRow::Workspace(w)) => self.ws = *w,
-                    Some(SideRow::Tab(w, t)) => {
-                        self.ws = *w;
-                        self.workspaces[*w].active = *t;
-                    }
+                    Some(SideRow::Tab(w, t)) => self.click_tab(*w, *t, spawn, fx),
                     None => {}
                 }
             }

@@ -883,34 +883,39 @@ fn next_screen(sh: &Shared, my_gen: u64) -> Option<(compose::Screen, bool, bool)
             return None;
         }
         if g.dirty {
-            let now = Instant::now();
-            let pending = g
-                .state
-                .focused()
-                .and_then(|p| p.term.sync_deadline())
-                .map(|d| d.saturating_duration_since(now));
-            match pending {
-                Some(left) if !left.is_zero() => {
-                    g = sh
-                        .wake
-                        .wait_timeout(g, left)
-                        .unwrap_or_else(|e| e.into_inner())
-                        .0;
-                    continue;
-                }
-                Some(_) => {
-                    if let Some(p) = g.state.focused_mut() {
-                        let reply = p.term.end_sync();
-                        if !reply.is_empty() {
-                            let _ = p.input.try_send(reply);
-                        }
-                    }
-                }
-                None => {}
-            }
             break;
         }
-        g = sh.wake.wait(g).unwrap_or_else(|e| e.into_inner());
+        // A frame a pane opened and never closed is shown when its time is up (TR-23).
+        let now = Instant::now();
+        let due = g
+            .state
+            .tab()
+            .into_iter()
+            .flat_map(|t| t.panes.iter())
+            .filter_map(|p| p.term.sync_deadline())
+            .min();
+        g = match due {
+            Some(at) if at <= now => {
+                if let Some(t) = g.state.tab_mut() {
+                    for p in t
+                        .panes
+                        .iter_mut()
+                        .filter(|p| p.term.sync_deadline().is_some_and(|d| d <= now))
+                    {
+                        p.term.end_sync();
+                    }
+                }
+                g.dirty = true;
+                g
+            }
+            Some(at) => {
+                sh.wake
+                    .wait_timeout(g, at - now)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => sh.wake.wait(g).unwrap_or_else(|e| e.into_inner()),
+        };
     }
     g.dirty = false;
     let full = std::mem::take(&mut g.full);

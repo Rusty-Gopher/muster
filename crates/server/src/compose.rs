@@ -436,7 +436,7 @@ pub fn compose(s: &State) -> Screen {
         };
         if note.is_empty() && s.ui == Ui::Normal {
             let hint = format!(
-                " ctrl+{} c new tab · v split · w workspaces · ? keys",
+                " ctrl+{} c new tab · T rename · v split · ? keys",
                 s.config.prefix
             );
             if at + hint.chars().count() < w {

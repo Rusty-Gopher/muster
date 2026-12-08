@@ -180,7 +180,7 @@ fn sr_14_parser_soak() {
             }
             match rng.below(12) {
                 0 => pane.resize(1 + rng.below(300) as u16, 1 + rng.below(100) as u16),
-                1 => drop(pane.end_sync()),
+                1 => pane.end_sync(),
                 2 => pane.scroll(rng.below(400) as i32 - 200),
                 3 => drop(pane.paste(&input)),
                 4 => drop(pane.link_at(rng.below(80) as i32 - 40, rng.below(250))),
