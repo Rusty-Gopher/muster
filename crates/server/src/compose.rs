@@ -409,11 +409,16 @@ pub fn compose(s: &State) -> Screen {
             at = put(
                 bar,
                 at,
-                &format!("{}: {text}", kind.label()),
-                t.bar_fg,
-                t.bar_bg,
-                0,
+                &format!(" {} ", kind.label()),
+                t.accent_fg,
+                t.accent,
+                attr::BOLD,
             );
+            at = put(bar, at + 1, text, t.bar_fg, t.bar_bg, 0);
+            let how = "Enter saves · Esc or a click cancels ";
+            if at + 4 + how.chars().count() < w {
+                put(bar, w - how.chars().count(), how, t.dim, t.bar_bg, 0);
+            }
             screen.cursor = (at.min(w - 1) as u16, (h - 1) as u16);
             screen.modes |= mode::CURSOR_VISIBLE;
             screen.shape = Shape::Beam;
@@ -540,6 +545,22 @@ pub fn compose(s: &State) -> Screen {
                 &body,
                 s,
             );
+        }
+        Ui::Menu { x, y, items, sel } => {
+            let (left, top) = s.menu_corner(*x, *y, items.len());
+            let (left, width) = (left as usize, crate::state::MENU_WIDTH as usize);
+            for (i, a) in items.iter().enumerate() {
+                let Some(line) = lines.get_mut(top as usize + i) else {
+                    break;
+                };
+                let (fg, bg) = if i == *sel {
+                    (t.accent_fg, t.accent)
+                } else {
+                    (t.bar_fg, t.bar_bg)
+                };
+                fill(line, left, left + width, bg);
+                put(line, left + 2, crate::state::menu_label(*a), fg, bg, 0);
+            }
         }
         _ => {}
     }

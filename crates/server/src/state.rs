@@ -277,6 +277,42 @@ pub enum Ui {
     },
     /// Asks before opening this link (SR-11).
     OpenLink(String),
+    /// The list a right click opens, with its top left corner.
+    Menu {
+        x: u16,
+        y: u16,
+        items: &'static [Action],
+        sel: usize,
+    },
+}
+
+pub const TAB_MENU: &[Action] = &[
+    Action::RenameTab,
+    Action::MoveTabLeft,
+    Action::MoveTabRight,
+    Action::NewTab,
+    Action::CloseTab,
+];
+pub const WORKSPACE_MENU: &[Action] = &[
+    Action::RenameWorkspace,
+    Action::NewTab,
+    Action::NewWorkspace,
+    Action::CloseWorkspace,
+];
+pub const MENU_WIDTH: u16 = 22;
+
+pub fn menu_label(a: Action) -> &'static str {
+    match a {
+        Action::RenameTab => "Rename tab",
+        Action::MoveTabLeft => "Move left",
+        Action::MoveTabRight => "Move right",
+        Action::NewTab => "New tab",
+        Action::CloseTab => "Close tab",
+        Action::RenameWorkspace => "Rename workspace",
+        Action::NewWorkspace => "New workspace",
+        Action::CloseWorkspace => "Close workspace",
+        _ => "",
+    }
 }
 
 /// What the pointer is dragging.
@@ -783,6 +819,21 @@ impl State {
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
             Ui::Normal | Ui::Help => {}
+            Ui::Menu { x, y, items, sel } => {
+                let last = items.len().saturating_sub(1);
+                let sel = match key {
+                    Key::Up | Key::Char('k') => sel.saturating_sub(1),
+                    Key::Down | Key::Char('j') => (sel + 1).min(last),
+                    Key::Enter => {
+                        if let Some(a) = items.get(sel) {
+                            self.run(*a, spawn, fx);
+                        }
+                        return;
+                    }
+                    _ => return,
+                };
+                self.ui = Ui::Menu { x, y, items, sel };
+            }
             Ui::OpenLink(url) => {
                 if matches!(key, Key::Char('y') | Key::Char('Y')) {
                     fx.push(Effect::OpenLink(url));
@@ -1372,6 +1423,25 @@ impl State {
         }
     }
 
+    fn open_menu(&mut self, x: u16, y: u16, items: &'static [Action]) {
+        self.last_click = None;
+        self.ui = Ui::Menu {
+            x,
+            y,
+            items,
+            sel: 0,
+        };
+    }
+
+    /// Where a menu asked for at this point is drawn so that it stays on the screen.
+    pub fn menu_corner(&self, x: u16, y: u16, rows: usize) -> (u16, u16) {
+        let (w, h) = self.size;
+        (
+            x.min(w.saturating_sub(MENU_WIDTH)),
+            y.min(h.saturating_sub(rows as u16 + 1)),
+        )
+    }
+
     /// One click goes to the tab; a second one soon after asks for a new name.
     fn click_tab(&mut self, wi: usize, ti: usize, spawn: Spawn, fx: &mut Vec<Effect>) {
         let Some(w) = self.workspaces.get_mut(wi).filter(|w| ti < w.tabs.len()) else {
@@ -1383,7 +1453,12 @@ impl State {
         let again = self
             .last_click
             .is_some_and(|(w, t, at)| (w, t) == (wi, ti) && now.duration_since(at) < DOUBLE_CLICK);
-        self.last_click = (!again).then_some((wi, ti, now));
+        // Kept either way: a third quick click must not cancel the question it just opened.
+        self.last_click = Some(if again {
+            (usize::MAX, 0, now)
+        } else {
+            (wi, ti, now)
+        });
         if again {
             self.run(Action::RenameTab, spawn, fx);
         }
@@ -1403,6 +1478,35 @@ impl State {
                 }
             }
             self.copy = copy;
+        }
+        let down = !m.release && m.button & !3 == 0;
+        if let Ui::Menu { x, y, items, .. } = self.ui.clone() {
+            if down {
+                self.ui = Ui::Normal;
+                let (left, top) = self.menu_corner(x, y, items.len());
+                let row = m.y.checked_sub(top).map(usize::from);
+                let inside = (left..left + MENU_WIDTH).contains(&m.x);
+                if let (0, true, Some(a)) = (m.button, inside, row.and_then(|r| items.get(r))) {
+                    self.run(*a, spawn, fx);
+                }
+            }
+            return;
+        }
+        // A click anywhere leaves a question or a list, like Esc.
+        let fresh = self
+            .last_click
+            .is_some_and(|(_, _, at)| at.elapsed() < DOUBLE_CLICK);
+        if down && !fresh {
+            match self.ui {
+                Ui::Prompt(Prompt::Search, _) => self.ui = Ui::Copy,
+                Ui::Prompt(..)
+                | Ui::Help
+                | Ui::Picker(_)
+                | Ui::Hosts { .. }
+                | Ui::Goto { .. }
+                | Ui::OpenLink(_) => self.ui = Ui::Normal,
+                _ => {}
+            }
         }
         if self.ui != Ui::Normal {
             return;
@@ -1438,6 +1542,16 @@ impl State {
                     None => {}
                 }
             }
+            if !m.release && m.button == 2 {
+                let hit = crate::compose::tabbar_items(self)
+                    .into_iter()
+                    .find(|i| (i.from..i.to).contains(&(m.x as usize)))
+                    .and_then(|i| i.tab);
+                if let (Some(ti), Some(w)) = (hit, self.workspaces.get_mut(self.ws)) {
+                    w.active = ti;
+                    self.open_menu(m.x, m.y + 1, TAB_MENU);
+                }
+            }
             return;
         }
         if m.x < area.x {
@@ -1449,6 +1563,20 @@ impl State {
                 match rows.get(m.y as usize) {
                     Some(SideRow::Workspace(w)) => self.ws = *w,
                     Some(SideRow::Tab(w, t)) => self.click_tab(*w, *t, spawn, fx),
+                    None => {}
+                }
+            }
+            if !m.release && m.button == 2 {
+                match self.sidebar_rows().get(m.y as usize) {
+                    Some(SideRow::Workspace(w)) => {
+                        self.ws = *w;
+                        self.open_menu(m.x, m.y + 1, WORKSPACE_MENU);
+                    }
+                    Some(SideRow::Tab(w, t)) => {
+                        self.ws = *w;
+                        self.workspaces[*w].active = *t;
+                        self.open_menu(m.x, m.y + 1, TAB_MENU);
+                    }
                     None => {}
                 }
             }
