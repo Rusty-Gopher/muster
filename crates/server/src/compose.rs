@@ -98,6 +98,21 @@ fn mark(tab: &crate::state::Tab) -> Option<(char, Color)> {
     }
 }
 
+/// The site a web address really goes to, and whether it also carries a login name.
+pub fn link_host(url: &str) -> (String, bool) {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let (login, host) = match authority.rsplit_once('@') {
+        Some((_, h)) => (true, h),
+        None => (false, authority),
+    };
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    (host.to_lowercase(), login)
+}
+
 pub struct TabItem {
     pub from: usize,
     pub to: usize,
@@ -472,6 +487,13 @@ pub fn compose(s: &State) -> Screen {
                 .chunks(width)
                 .map(|c| (c.iter().collect(), false))
                 .collect();
+            let (host, login) = link_host(url);
+            body.insert(0, (format!("site: {host}"), true));
+            if login {
+                let warn = "the text before @ is a login name, not the site";
+                body.insert(1, (warn.into(), false));
+            }
+            body.insert(1, (String::new(), false));
             body.push((String::new(), false));
             body.push(("y opens it, any other key cancels".into(), false));
             overlay(&mut lines, x0, cols, rows, "open this link?", &body, s);
@@ -541,4 +563,37 @@ pub fn compose(s: &State) -> Screen {
     }
     screen.lines = lines;
     screen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_host;
+
+    #[test]
+    fn sr_11_the_site_shown_is_the_one_the_link_goes_to() {
+        for (url, host, login) in [
+            ("https://real.example/target", "real.example", false),
+            (
+                "https://accounts.google.com@evil.example/login",
+                "evil.example",
+                true,
+            ),
+            (
+                "https://a.com:b@c.com@Evil.Example:8443/x@y",
+                "evil.example",
+                true,
+            ),
+            ("http://good.com\\@evil.example/", "good.com", false),
+            ("https://[::1]:8080/a", "::1", false),
+            (
+                "https://evil.example?next=https://good.com/",
+                "evil.example",
+                false,
+            ),
+            ("https://evil.example#@good.com", "evil.example", false),
+            ("https://", "", false),
+        ] {
+            assert_eq!(link_host(url), (host.to_string(), login), "{url}");
+        }
+    }
 }

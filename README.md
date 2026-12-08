@@ -116,7 +116,7 @@ with.
 Mouse: the wheel scrolls back; a click selects a tab in the tab row, a workspace in the
 sidebar, or focuses a pane; dragging a border resizes; dragging inside a pane selects text and
 copies it when you let go. Ctrl+click on a web link shows the whole address
-and opens it only if you press `y`. Hold Shift to use the terminal's own
+and the site it really goes to, and opens it only if you press `y`. Hold Shift to use the terminal's own
 selection instead, or set `mouse = false`.
 
 ## Claude Code status

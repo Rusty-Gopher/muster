@@ -1467,6 +1467,7 @@ fn tr_18_sr_11_ctrl_click_shows_the_whole_link_and_opens_it_only_on_yes() {
     a.keys(&format!("\x1b[<16;3;{row}M"));
     a.wait_for("open this link?");
     assert!(a.text().contains("https://real.example/target"));
+    assert!(a.text().contains("site: real.example"));
     a.keys("n");
     a.settle();
     assert!(!d.join("opened").exists() && !a.text().contains("open this link?"));
