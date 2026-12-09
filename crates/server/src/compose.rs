@@ -121,7 +121,9 @@ pub struct TabItem {
     pub text: String,
 }
 
-const NEW_TAB: &str = " + ";
+const NEW_TAB: &str = "  +  ";
+const TAB_MIN: usize = 12;
+const TAB_MAX: usize = 32;
 
 /// What the tab row holds and where, so drawing and clicks agree.
 pub fn tabbar_items(s: &State) -> Vec<TabItem> {
@@ -140,11 +142,15 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
                 Some(st) if st.production => "PROD ",
                 _ => "",
             };
-            format!(" {state}{} {prod}{} ", ti + 1, tab.label())
+            let text: String = format!("{state}{} {prod}{}", ti + 1, tab.label())
                 .chars()
                 .filter(|c| !c.is_control())
-                .take(26)
-                .collect()
+                .take(TAB_MAX - 4)
+                .collect();
+            // Padded on both sides to at least TAB_MIN, so short names still make a target.
+            let room = TAB_MIN.saturating_sub(text.chars().count() + 4);
+            let (left, right) = (2 + room / 2, 2 + room - room / 2);
+            format!("{}{text}{}", " ".repeat(left), " ".repeat(right))
         })
         .collect();
     let width = |t: &String| t.chars().count() + 1;

@@ -675,10 +675,14 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     let s = server("fr04row");
     let mut a = attach(&s, hello(100, 30));
     let first = a.value("echo $$");
-    assert!(a.screen[0].starts_with(" 1 shell   +"), "{:?}", a.screen[0]);
+    assert!(
+        a.screen[0].starts_with("  1 shell    "),
+        "{:?}",
+        a.screen[0]
+    );
     let plus = a.screen[0].chars().position(|c| c == '+').unwrap() + 1;
     a.keys(&format!("\x1b[<0;{plus};1M\x1b[<0;{plus};1m"));
-    a.wait_bar(" 2 shell   +");
+    a.wait_bar("  2 shell   ");
     assert_ne!(a.value("echo $$"), first);
     a.keys("\x1b[<0;4;1M\x1b[<0;4;1m");
     a.settle();
@@ -704,14 +708,14 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     assert!(!a.bar().contains("rename tab"), "{}", a.bar());
     assert_eq!(list(&s), "main (current)\n  1 notes *\n  2 shell\n");
 
-    a.keys("\x1b[<2;13;1M\x1b[<2;13;1m");
+    a.keys("\x1b[<2;15;1M\x1b[<2;15;1m");
     a.wait_for("Rename tab");
     assert!(a.text().contains("Move left") && a.text().contains("Close tab"));
     assert_eq!(list(&s), "main (current)\n  1 notes\n  2 shell *\n");
     a.keys("\x1b");
     a.settle();
     assert!(!a.text().contains("Close tab"));
-    a.keys("\x1b[<2;13;1M\x1b[<2;13;1m");
+    a.keys("\x1b[<2;15;1M\x1b[<2;15;1m");
     a.wait_for("Close tab");
     a.keys("\x1b[<0;15;3M\x1b[<0;15;3m");
     a.settle();
