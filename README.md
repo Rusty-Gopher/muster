@@ -31,11 +31,27 @@ cannot take over your other sessions.
 
 ## Start
 
+On Ubuntu or Debian:
+
 ```
-make install          # into ~/.local, no root
-muster                # ctrl+b ? shows the keys, ctrl+b q detaches
-muster setup claude   # status marks for Claude Code
+sudo apt install git build-essential rustup
+git clone <repository URL> muster
+cd muster
+make install          # builds and installs into ~/.local, no root
+source ~/.profile     # only if `muster` is not found yet
+muster
 ```
+
+The first build downloads the pinned Rust version and takes a few minutes.
+Inside muster, `ctrl+b ?` shows the keys and `ctrl+b q` detaches.
+
+For agent status marks, run this once and restart Claude Code:
+
+```
+muster setup claude
+```
+
+Check the install with `muster doctor`.
 
 ## From your phone
 
