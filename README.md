@@ -155,6 +155,34 @@ picker. An `ssh` you type yourself in a local shell counts as a local
 program, which may set the clipboard unless `osc52_write = false`. Every time
 a program sets the clipboard, a message on the last row says so.
 
+## From another device
+
+muster has no network listener and no app. To reach your sessions from a
+phone or another computer, log in to the workstation with SSH and run
+`muster` there:
+
+```
+ssh you@workstation
+muster
+```
+
+Everything is as you left it: workspaces, tabs and running programs. Only one
+client is attached at a time. Attaching from the phone detaches the desktop,
+which shows "another client attached"; run `muster` at the desk to take it
+back. `ctrl+b q` detaches and leaves everything running. If the connection
+drops, log in again and run `muster`; nothing is lost.
+
+On a screen narrower than 44 columns the sidebar hides itself. Panes take the
+size of the attached screen and get the old size back when you reattach.
+
+Copying text in muster puts it on the workstation's clipboard, not the
+phone's.
+
+Keep the access tight: log in with a key that has a passphrase, turn off
+password login, and reach the workstation through a VPN such as WireGuard or
+Tailscale instead of opening port 22 to the internet. If the phone is lost,
+remove its key from `~/.ssh/authorized_keys`.
+
 ## Workspace files
 
 `muster open api` reads `~/.config/muster/workspaces/api.toml` and opens it as
