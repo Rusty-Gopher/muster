@@ -103,7 +103,8 @@ settings written inside a file.
 
 The row above the panes lists the tabs of the current workspace. Click one to
 go to it, click it twice to rename it (or `ctrl+b T`), click `+` to open a
-new tab. A right click on a tab or a workspace opens a short menu: rename,
+new tab. When the tabs do not fit, `‹` and `›` mark the hidden ones and a click
+on either goes to the nearest hidden tab. A right click on a tab or a workspace opens a short menu: rename,
 move, new, close. Esc or a click elsewhere leaves a menu or a question
 without changing anything. The sidebar lists the workspaces under a heading, each with its
 number of tabs and the most urgent mark among them. Click one to go to it,
@@ -172,8 +173,11 @@ which shows "another client attached"; run `muster` at the desk to take it
 back. `ctrl+b q` detaches and leaves everything running. If the connection
 drops, log in again and run `muster`; nothing is lost.
 
-On a screen narrower than 44 columns the sidebar hides itself. Panes take the
-size of the attached screen and get the old size back when you reattach.
+The sidebar hides itself when it would leave the panes fewer than 60 columns,
+so a phone in portrait gets the whole width. Below 80 columns the tabs are
+packed tighter. When not all tabs fit, `‹` and `›` at the ends of the tab row
+show there are more; tap one to go to the next hidden tab. Panes take the size
+of the attached screen and get the old size back when you reattach.
 
 Copying text in muster puts it on the workstation's clipboard, not the
 phone's.

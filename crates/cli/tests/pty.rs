@@ -664,10 +664,62 @@ fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     assert_eq!(a.value("stty size"), "29 60");
     a.keys("\x1b[<0;40;10M\x1b[<32;2;10M\x1b[<32;999;10M\x1b[<0;999;10m");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 40");
+    assert_eq!(a.value("stty size"), "29 60");
     a.prefix("b");
     a.settle();
     assert_eq!(a.value("stty size"), "29 100");
+}
+
+#[test]
+fn fr_04_a_phone_sized_screen_packs_tabs_and_marks_the_hidden_ones() {
+    let s = server_with("fr04phone", "");
+    let mut a = attach(&s, hello(83, 20));
+    assert_eq!(a.value("stty size"), "19 83");
+    a.send(ClientMsg::Resize { cols: 84, rows: 20 });
+    a.settle();
+    assert_eq!(a.value("stty size"), "19 60");
+    a.send(ClientMsg::Resize { cols: 40, rows: 20 });
+    a.settle();
+    for n in 2..=5 {
+        a.prefix("c");
+        a.wait_bar(&format!(" {n} shell "));
+    }
+    let row = |a: &Client| a.screen[0].clone();
+    assert!(
+        row(&a).starts_with("‹ ") && row(&a).contains(" 5 shell "),
+        "{}",
+        row(&a)
+    );
+    assert!(row(&a).ends_with(" main") && !row(&a).contains("3 shell"));
+    a.prefix("1");
+    a.settle();
+    assert!(
+        row(&a).starts_with("  1 shell") && row(&a).contains("› +"),
+        "{}",
+        row(&a)
+    );
+    a.prefix("3");
+    a.settle();
+    assert!(row(&a).starts_with("‹ ") && row(&a).contains("3 shell  ›"));
+    a.keys("\x1b[<0;1;1M\x1b[<0;1;1m");
+    a.settle();
+    assert!(list(&s).contains("  1 shell *"), "{}", list(&s));
+    let more = row(&a).chars().position(|c| c == '›').unwrap() + 1;
+    a.keys(&format!(
+        "\x1b[<0;{more};1M\x1b[<0;{more};1m\x1b[<0;{more};1M\x1b[<0;{more};1m"
+    ));
+    a.settle();
+    assert!(list(&s).contains("  3 shell *"), "{}", list(&s));
+    assert!(!a.bar().contains("rename tab"));
+    a.prefix("T");
+    a.wait_bar("rename tab");
+    a.keys("\x7f\x7f\x7f\x7f\x7fa-very-long-production-name\r");
+    a.settle();
+    assert!(row(&a).contains(" 3 a-very-long-"), "{}", row(&a));
+    assert!(row(&a).ends_with(" main"), "{}", row(&a));
+    a.send(ClientMsg::Resize { cols: 22, rows: 20 });
+    a.settle();
+    assert!(row(&a).contains(" 3 a-very-long-p"), "{}", row(&a));
 }
 
 #[test]

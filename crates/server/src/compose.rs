@@ -113,17 +113,38 @@ pub fn link_host(url: &str) -> (String, bool) {
     (host.to_lowercase(), login)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabHit {
+    Tab(usize),
+    New,
+    /// An edge marker for tabs that did not fit; it goes to the tab next to it.
+    More(usize),
+}
+
 pub struct TabItem {
     pub from: usize,
     pub to: usize,
-    /// The tab it selects; `None` is the button that opens a new one.
-    pub tab: Option<usize>,
+    pub hit: TabHit,
     pub text: String,
 }
 
 const NEW_TAB: &str = "  +  ";
+const NEW_TAB_NARROW: &str = " + ";
 const TAB_MIN: usize = 12;
 const TAB_MAX: usize = 32;
+/// How much of the current tab is kept before the name and + button give way.
+const TAB_KEEP: usize = 16;
+/// Below this many columns the tab row is packed tighter, as on a phone.
+const NARROW: usize = 80;
+
+/// The workspace name shown at the right of the tab row when the sidebar is hidden.
+pub fn workspace_tag(name: &str, cols: usize) -> String {
+    let most = if cols < NARROW { 12 } else { 20 };
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(most)
+        .collect()
+}
 
 /// What the tab row holds and where, so drawing and clicks agree.
 pub fn tabbar_items(s: &State) -> Vec<TabItem> {
@@ -131,6 +152,11 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
     let (x0, cols) = (area.x as usize, area.w as usize);
     let Some(ws) = s.workspaces.get(s.ws) else {
         return Vec::new();
+    };
+    let (pad, min, new_tab) = if cols < NARROW {
+        (1, 0, NEW_TAB_NARROW)
+    } else {
+        (2, TAB_MIN, NEW_TAB)
     };
     let texts: Vec<String> = ws
         .tabs
@@ -147,39 +173,81 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
                 .filter(|c| !c.is_control())
                 .take(TAB_MAX - 4)
                 .collect();
-            // Padded on both sides to at least TAB_MIN, so short names still make a target.
-            let room = TAB_MIN.saturating_sub(text.chars().count() + 4);
-            let (left, right) = (2 + room / 2, 2 + room - room / 2);
+            // Padded on both sides to at least the minimum, so short names still make a target.
+            let room = min.saturating_sub(text.chars().count() + 2 * pad);
+            let (left, right) = (pad + room / 2, pad + room - room / 2);
             format!("{}{text}{}", " ".repeat(left), " ".repeat(right))
         })
         .collect();
+    let name = match x0 {
+        0 => workspace_tag(&ws.name, cols).chars().count() + 3,
+        _ => 0,
+    };
     let width = |t: &String| t.chars().count() + 1;
-    let room = cols.saturating_sub(NEW_TAB.len());
+    let active = ws.active.min(texts.len().saturating_sub(1));
+    // The current tab comes first: the name, then the + button, give up their room for it.
+    let need = texts.get(active).map_or(0, width).min(TAB_KEEP) + 2;
+    let mut keep = new_tab.len() + name;
+    if cols < keep + need {
+        keep = new_tab.len();
+    }
+    if cols < keep + need {
+        keep = 0;
+    }
+    let mut room = cols.saturating_sub(keep);
+    let scroll = texts.iter().map(width).sum::<usize>() > room;
+    if scroll {
+        room = room.saturating_sub(2);
+    }
+    // A tab wider than the row is cut, so the current one, and any PROD mark, always shows.
+    let texts: Vec<String> = texts
+        .into_iter()
+        .map(|t| t.chars().take(room.saturating_sub(1)).collect())
+        .collect();
+    let start = x0 + usize::from(scroll);
     let mut first = 0;
-    while first < ws.active && texts[first..=ws.active].iter().map(width).sum::<usize>() > room {
+    while first < active && texts[first..=active].iter().map(width).sum::<usize>() > room {
         first += 1;
     }
+    let count = texts.len();
     let mut items = Vec::new();
-    let mut at = x0;
+    if first > 0 {
+        items.push(TabItem {
+            from: x0,
+            to: x0 + 1,
+            hit: TabHit::More(first - 1),
+            text: "‹".into(),
+        });
+    }
+    let (mut at, mut end) = (start, first);
     for (ti, text) in texts.into_iter().enumerate().skip(first) {
         let to = at + text.chars().count();
-        if to + 1 > x0 + room {
+        if to + 1 > start + room {
             break;
         }
         items.push(TabItem {
             from: at,
             to,
-            tab: Some(ti),
+            hit: TabHit::Tab(ti),
             text,
         });
-        at = to + 1;
+        (at, end) = (to + 1, ti + 1);
     }
-    if at + NEW_TAB.len() <= x0 + cols {
+    if end < count {
         items.push(TabItem {
             from: at,
-            to: at + NEW_TAB.len(),
-            tab: None,
-            text: NEW_TAB.into(),
+            to: at + 1,
+            hit: TabHit::More(end),
+            text: "›".into(),
+        });
+        at += 1;
+    }
+    if at + new_tab.len() <= x0 + cols {
+        items.push(TabItem {
+            from: at,
+            to: at + new_tab.len(),
+            hit: TabHit::New,
+            text: new_tab.into(),
         });
     }
     items
@@ -340,9 +408,9 @@ pub fn compose(s: &State) -> Screen {
         fill(bar, x0, w, t.bar_bg);
         let mut used = x0;
         for item in tabbar_items(s) {
-            let (fg, bg, attrs) = match item.tab {
-                None => (t.accent, t.bar_bg, attr::BOLD),
-                Some(ti) => {
+            let (fg, bg, attrs) = match item.hit {
+                TabHit::New | TabHit::More(_) => (t.accent, t.bar_bg, attr::BOLD),
+                TabHit::Tab(ti) => {
                     let style = s
                         .workspaces
                         .get(s.ws)
@@ -363,7 +431,7 @@ pub fn compose(s: &State) -> Screen {
         }
         // Without the sidebar nothing else names the workspace.
         if let (0, Some(ws)) = (x0, s.workspaces.get(s.ws)) {
-            let name: String = ws.name.chars().take(20).collect();
+            let name = workspace_tag(&ws.name, w);
             let from = w.saturating_sub(name.chars().count() + 1);
             if from > used + 1 {
                 put(bar, from, &name, t.accent, t.bar_bg, attr::BOLD);

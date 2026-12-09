@@ -1,5 +1,6 @@
 //! Workspaces, tabs, panes and what each key does. No sockets or threads here.
 
+use crate::compose::TabHit;
 use crate::config::{ACTIONS, Action, Config, TabSpec, quote};
 use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Token};
@@ -19,6 +20,8 @@ use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const SIDEBAR_MIN: u16 = 10;
+/// The sidebar hides itself when it would leave panes fewer columns than this.
+const PANES_MIN: u16 = 60;
 const SIDEBAR_MAX: u16 = 60;
 
 const MAX_NAME: usize = 64;
@@ -391,7 +394,7 @@ impl State {
     /// The part of the screen that panes share.
     pub fn area(&self) -> Rect {
         let (w, h) = (self.size.0.max(1), self.size.1.max(1));
-        let x = if self.sidebar && w >= self.config.sidebar_width + 20 {
+        let x = if self.sidebar && w >= self.config.sidebar_width + PANES_MIN {
             self.config.sidebar_width
         } else {
             0
@@ -1523,7 +1526,7 @@ impl State {
                 let most = self
                     .size
                     .0
-                    .saturating_sub(20)
+                    .saturating_sub(PANES_MIN)
                     .clamp(SIDEBAR_MIN, SIDEBAR_MAX);
                 self.config.sidebar_width = (m.x + 1).clamp(SIDEBAR_MIN, most);
                 self.relayout();
@@ -1539,10 +1542,20 @@ impl State {
                 let hit = crate::compose::tabbar_items(self)
                     .into_iter()
                     .find(|i| (i.from..i.to).contains(&(m.x as usize)))
-                    .map(|i| i.tab);
+                    .map(|i| i.hit);
                 match hit {
-                    Some(Some(ti)) => self.click_tab(self.ws, ti, spawn, fx),
-                    Some(None) => self.run(Action::NewTab, spawn, fx),
+                    Some(TabHit::Tab(ti)) => self.click_tab(self.ws, ti, spawn, fx),
+                    Some(TabHit::New) => self.run(Action::NewTab, spawn, fx),
+                    Some(TabHit::More(ti)) => {
+                        if let Some(w) = self
+                            .workspaces
+                            .get_mut(self.ws)
+                            .filter(|w| ti < w.tabs.len())
+                        {
+                            w.active = ti;
+                        }
+                        self.last_click = None;
+                    }
                     None => {}
                 }
             }
@@ -1550,7 +1563,10 @@ impl State {
                 let hit = crate::compose::tabbar_items(self)
                     .into_iter()
                     .find(|i| (i.from..i.to).contains(&(m.x as usize)))
-                    .and_then(|i| i.tab);
+                    .and_then(|i| match i.hit {
+                        TabHit::Tab(ti) => Some(ti),
+                        _ => None,
+                    });
                 if let (Some(ti), Some(w)) = (hit, self.workspaces.get_mut(self.ws)) {
                     w.active = ti;
                     self.open_menu(m.x, m.y + 1, TAB_MENU);
