@@ -723,12 +723,29 @@ fn fr_04_a_phone_sized_screen_packs_tabs_and_marks_the_hidden_ones() {
 }
 
 #[test]
+fn fr_04_every_tab_ends_with_an_edge() {
+    let s = server("fr04edge");
+    let mut a = attach(&s, hello(100, 30));
+    for n in 2..=3 {
+        a.prefix("c");
+        a.wait_bar(&format!(" {n} shell "));
+    }
+    let row = a.screen[0].clone();
+    let parts: Vec<&str> = row.split('┃').collect();
+    assert_eq!(parts.len(), 4, "{row}");
+    for (i, part) in parts.iter().take(3).enumerate() {
+        assert!(part.trim().ends_with(&format!("{} shell", i + 1)), "{row}");
+    }
+    assert!(parts[3].starts_with("  +  "), "{row}");
+}
+
+#[test]
 fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     let s = server("fr04row");
     let mut a = attach(&s, hello(100, 30));
     let first = a.value("echo $$");
     assert!(
-        a.screen[0].starts_with("  1 shell    "),
+        a.screen[0].starts_with("  1 shell   ┃"),
         "{:?}",
         a.screen[0]
     );

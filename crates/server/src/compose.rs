@@ -128,6 +128,8 @@ pub struct TabItem {
     pub text: String,
 }
 
+/// Drawn in the free column after a tab; not the pane border, so the two differ.
+const TAB_EDGE: &str = "┃";
 const NEW_TAB: &str = "  +  ";
 const NEW_TAB_NARROW: &str = " + ";
 const TAB_MIN: usize = 12;
@@ -407,7 +409,8 @@ pub fn compose(s: &State) -> Screen {
         let bar = &mut lines[0];
         fill(bar, x0, w, t.bar_bg);
         let mut used = x0;
-        for item in tabbar_items(s) {
+        let items = tabbar_items(s);
+        for (i, item) in items.iter().enumerate() {
             let (fg, bg, attrs) = match item.hit {
                 TabHit::New | TabHit::More(_) => (t.accent, t.bar_bg, attr::BOLD),
                 TabHit::Tab(ti) => {
@@ -427,6 +430,10 @@ pub fn compose(s: &State) -> Screen {
                 }
             };
             put(bar, item.from, &item.text, fg, bg, attrs);
+            let marker_next = matches!(items.get(i + 1).map(|n| n.hit), Some(TabHit::More(_)));
+            if matches!(item.hit, TabHit::Tab(_)) && !marker_next {
+                put(bar, item.to, TAB_EDGE, t.dim, t.bar_bg, 0);
+            }
             used = item.to;
         }
         // Without the sidebar nothing else names the workspace.
