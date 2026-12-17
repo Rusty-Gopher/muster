@@ -613,12 +613,65 @@ fn tr_11_wheel_scrolls_back_and_a_key_returns() {
         a.keys("\x1b[<64;10;5M");
     }
     a.wait_for("row45");
-    assert!(a.text().contains("-12") && !a.text().contains("row60"));
+    assert!(a.text().contains("↑ 12/") && !a.text().contains("row60"));
     a.keys("\x1b[<65;10;5M");
     a.settle();
-    assert!(a.text().contains("-9"));
+    assert!(a.text().contains("↑ 9/"));
     a.keys(" ");
     a.wait_for("row60");
+}
+
+#[test]
+fn tr_11_shift_page_keys_scroll_and_never_reach_the_shell() {
+    let s = server("tr11keys");
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'row%g' 1 60; cat -v\r");
+    a.wait_for("row60");
+    a.keys("\x1b[5;2~");
+    a.wait_for("↑ 10/");
+    a.keys("\x1b[1;2F");
+    a.wait_for("row60");
+    a.keys("ok\r");
+    a.wait_for("ok\nok");
+    assert!(!a.text().contains("^["));
+}
+
+#[test]
+fn tr_11_wheel_scrolls_the_pane_under_the_pointer_and_keeps_the_focus() {
+    let s = server("tr11under");
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'row%g' 1 60\r");
+    a.wait_for("row60");
+    a.prefix("v");
+    a.wait_for("│");
+    let right = a.value("echo $$");
+    a.keys("\x1b[<64;10;5M");
+    a.wait_for("↑ 3/");
+    assert_eq!(a.value("echo $$"), right);
+    assert!(a.text().contains("↑ 3/"));
+}
+
+#[test]
+fn fr_08_a_selection_held_past_the_edge_keeps_scrolling() {
+    let d = dir("fr08edge");
+    let s = server_with("fr08edge", &clip_config(&d, ""));
+    let mut a = attach(&s, hello(100, 12));
+    a.keys("clear; seq -f 'row%g' 1 60\r");
+    a.wait_for("row60");
+    // Columns past the sidebar; row 1 is the tab row, above the pane.
+    a.keys("\x1b[<0;30;5M\x1b[<32;30;1M");
+    a.wait_for("row20");
+    a.keys("\x1b[<0;30;1m");
+    let text = wait_file(&d.join("clip"));
+    assert!(
+        text.contains("row20\n") && text.contains("row50\n"),
+        "{text}"
+    );
+    a.settle();
+    let stopped = a.text();
+    a.settle();
+    assert_eq!(a.text(), stopped);
+    std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]

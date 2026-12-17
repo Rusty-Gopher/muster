@@ -1,6 +1,7 @@
 //! Builds the full screen the client draws: sidebar, pane, status bar, overlays.
 
-use crate::state::{State, Ui};
+use crate::layout::Rect;
+use crate::state::{PaneRt, State, Ui};
 use muster_proto::{Cell, Color, Shape, attr, mode};
 use muster_term::Status;
 
@@ -255,6 +256,28 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
     items
 }
 
+/// The mark on a pane that is scrolled back, and its first column. A click on it returns to the end.
+pub fn scroll_badge(s: &State, p: &PaneRt, r: Rect) -> Option<(usize, String)> {
+    let offset = p.term.offset();
+    if offset == 0 {
+        return None;
+    }
+    let prod = production_badge(s, p).map_or(0, |b| b.chars().count());
+    let (left, right) = (r.x as usize, (r.x + r.w) as usize);
+    let right = right.saturating_sub(prod).max(left);
+    let text = format!(" ↑ {offset}/{} ", p.term.history());
+    let from = right.saturating_sub(text.chars().count()).max(left);
+    Some((from, text.chars().take(right - from).collect()))
+}
+
+fn production_badge(s: &State, p: &PaneRt) -> Option<String> {
+    let host = p.host.as_ref()?;
+    s.config
+        .host(host)
+        .production
+        .then(|| format!(" PROD {host} "))
+}
+
 pub fn compose(s: &State) -> Screen {
     let (w, h) = (s.size.0.max(1) as usize, s.size.1.max(1) as usize);
     let area = s.area();
@@ -316,20 +339,10 @@ pub fn compose(s: &State) -> Screen {
                     }
                 }
             }
-            if p.term.offset() > 0 && ry < h {
-                let note = format!(" -{} ", p.term.offset());
-                put(
-                    &mut lines[ry],
-                    (rx + r.w as usize).saturating_sub(note.len()).max(rx),
-                    &note,
-                    t.accent_fg,
-                    t.accent,
-                    0,
-                );
+            if let Some((from, text)) = scroll_badge(s, p, *r).filter(|_| ry < h) {
+                put(&mut lines[ry], from, &text, t.accent_fg, t.accent, 0);
             }
-            let style = p.host.as_ref().map(|h| s.config.host(h));
-            if let (Some(host), true) = (&p.host, style.as_ref().is_some_and(|st| st.production)) {
-                let badge = format!(" PROD {host} ");
+            if let Some(badge) = production_badge(s, p) {
                 let at = (rx + r.w as usize)
                     .saturating_sub(badge.chars().count())
                     .max(rx);

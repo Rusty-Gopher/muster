@@ -6,6 +6,31 @@ const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 const MOUSE_START: &[u8] = b"\x1b[<";
 const MOUSE_MAX: usize = 20;
+const SCROLL_KEYS: [(&[u8], Scroll); 4] = [
+    (b"\x1b[5;2~", Scroll::PageUp),
+    (b"\x1b[6;2~", Scroll::PageDown),
+    (b"\x1b[1;2H", Scroll::Top),
+    (b"\x1b[1;2F", Scroll::Bottom),
+];
+
+/// Shift with a page key, Home or End: scrolls without the prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+}
+
+impl Scroll {
+    /// The key as the terminal sent it, for a program that gets it after all.
+    pub fn bytes(self) -> Vec<u8> {
+        SCROLL_KEYS
+            .iter()
+            .find(|(_, s)| *s == self)
+            .map_or(Vec::new(), |(b, _)| b.to_vec())
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mouse {
@@ -22,6 +47,7 @@ pub enum Token {
     PasteTooLarge,
     Prefix,
     Mouse(Mouse),
+    Scroll(Scroll),
 }
 
 #[derive(PartialEq, Eq)]
@@ -43,6 +69,7 @@ enum Hit {
     Prefix(usize),
     Paste,
     Mouse,
+    Scroll(&'static [u8], Scroll),
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -157,9 +184,14 @@ impl Input {
                 find(&self.pending, PASTE_START).map(|i| (i, Hit::Paste)),
                 find(&self.pending, MOUSE_START).map(|i| (i, Hit::Mouse)),
             ];
-            let Some((i, hit)) = hits.into_iter().flatten().min_by_key(|h| h.0) else {
+            let scrolls = SCROLL_KEYS
+                .iter()
+                .map(|(b, s)| find(&self.pending, b).map(|i| (i, Hit::Scroll(b, *s))));
+            let first = hits.into_iter().chain(scrolls).flatten();
+            let Some((i, hit)) = first.min_by_key(|h| h.0) else {
                 let keep = [PASTE_START, MOUSE_START, &self.prefix_kitty]
-                    .iter()
+                    .into_iter()
+                    .chain(SCROLL_KEYS.iter().map(|(b, _)| *b))
                     .map(|p| partial(&self.pending, p))
                     .max()
                     .unwrap_or(0);
@@ -176,6 +208,10 @@ impl Input {
                 Hit::Prefix(len) => {
                     self.pending.drain(..len);
                     out.push(Token::Prefix);
+                }
+                Hit::Scroll(bytes, key) => {
+                    self.pending.drain(..bytes.len());
+                    out.push(Token::Scroll(key));
                 }
                 Hit::Paste => {
                     self.pending.drain(..PASTE_START.len());
@@ -247,6 +283,25 @@ mod tests {
             i.feed(b"\x02\x01\x1b[97;5u"),
             vec![Token::Raw(vec![2]), Token::Prefix, Token::Prefix]
         );
+    }
+
+    #[test]
+    fn tr_11_scroll_keys_are_found_whole_and_split_and_never_in_a_paste() {
+        for (bytes, key) in SCROLL_KEYS {
+            assert_eq!(key.bytes(), bytes);
+            let want = vec![
+                Token::Raw(b"a".to_vec()),
+                Token::Scroll(key),
+                Token::Raw(b"b".to_vec()),
+            ];
+            assert_eq!(run(&[b"a", bytes, b"b"]), want);
+            let (x, y) = bytes.split_at(3);
+            assert_eq!(run(&[b"a", x, y, b"b"]), want);
+            let pasted = [PASTE_START, bytes, PASTE_END].concat();
+            assert_eq!(run(&[&pasted]), vec![Token::Paste(bytes.to_vec())]);
+        }
+        let plain: &[u8] = b"\x1b[5~\x1b[6~\x1b[H\x1b[F\x1b[5;5~\x1b[1;2A";
+        assert_eq!(raw(&run(&[plain])), plain);
     }
 
     #[test]

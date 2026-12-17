@@ -40,6 +40,8 @@ use std::time::{Duration, Instant};
 const MAX_CONNECTIONS: usize = 8;
 const FRAME_GAP: Duration = Duration::from_millis(8);
 const KEY_PAUSE: Duration = Duration::from_millis(25);
+/// Between steps while a selection is held past the edge of a pane.
+const EDGE_STEP: Duration = Duration::from_millis(50);
 const CLIENT_ENV: &[&str] = &["SSH_AUTH_SOCK", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
 const SCRUB_ENV: &[&str] = &[
     "TERM_PROGRAM",
@@ -683,6 +685,7 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     };
     st.env = hello.env.clone();
     st.awaiting_key = false;
+    st.end_drag();
     let saved = saved.filter(|_| st.workspaces.is_empty());
     for (name, tabs) in saved.unwrap_or_default() {
         if let Err(e) = st.add_workspace(&name, &tabs, true, &mut |st, l| spawn_pane(sh, st, l)) {
@@ -790,9 +793,15 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     });
 
     let mut parser = Input::new(sh.lock().state.config.prefix_byte());
+    let mut scroll_at: Option<Instant> = None;
     'client: loop {
-        let msg = if parser.has_pending() {
-            match rx.recv_timeout(KEY_PAUSE) {
+        let wait = if parser.has_pending() {
+            Some(KEY_PAUSE)
+        } else {
+            scroll_at.map(|t| t.saturating_duration_since(Instant::now()))
+        };
+        let msg = if let Some(wait) = wait {
+            match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -830,6 +839,12 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             let fx = g
                 .state
                 .on_tokens(tokens, &mut |st, cwd| spawn_pane(sh, st, cwd));
+            let now = Instant::now();
+            if scroll_at.is_some_and(|t| t <= now) {
+                g.state.edge_scroll();
+                scroll_at = None;
+            }
+            scroll_at = g.state.edge().map(|_| scroll_at.unwrap_or(now + EDGE_STEP));
             g.dirty = true;
             fx
         };

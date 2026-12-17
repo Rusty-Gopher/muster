@@ -3,7 +3,7 @@
 use crate::compose::TabHit;
 use crate::config::{ACTIONS, Action, Config, TabSpec, quote};
 use crate::copy::{Copy, Outcome};
-use crate::input::{Mouse, Token};
+use crate::input::{Mouse, Scroll, Token};
 use crate::keys::{self, Key};
 use crate::layout::{self, Border, Dir, MIN_H, MIN_W, Node, Rect};
 use muster_proto::mode;
@@ -368,6 +368,8 @@ pub struct State {
     last_click: Option<(usize, usize, Instant)>,
     /// A mouse selection is being drawn.
     pub selecting: bool,
+    /// Where the pointer was last seen during a text selection.
+    drag_at: (u16, u16),
 }
 
 impl State {
@@ -388,6 +390,7 @@ impl State {
             drag: None,
             last_click: None,
             selecting: false,
+            drag_at: (0, 0),
         }
     }
 
@@ -712,7 +715,16 @@ impl State {
     }
 
     fn send_keys(&mut self, bytes: Vec<u8>) {
-        let Some(p) = self.focused_mut() else { return };
+        if let Some(id) = self.tab().map(|t| t.focus) {
+            self.send_to(id, bytes);
+        }
+    }
+
+    /// Passes the user's own input to a pane of the current tab.
+    fn send_to(&mut self, id: u64, bytes: Vec<u8>) {
+        let Some(p) = self.tab_mut().and_then(|t| t.pane_mut(id)) else {
+            return;
+        };
         if p.term.offset() > 0 {
             p.term.scroll_bottom();
         }
@@ -724,10 +736,106 @@ impl State {
         }
     }
 
+    /// Scrolls the focused pane, or gives the key back when it belongs to someone else.
+    fn scroll_key(&mut self, key: Scroll, spawn: Spawn, fx: &mut Vec<Effect>) -> Option<Token> {
+        if self.ui == Ui::Copy && !self.awaiting_key {
+            let key = match key {
+                Scroll::PageUp => Key::PageUp,
+                Scroll::PageDown => Key::PageDown,
+                Scroll::Top => Key::Char('g'),
+                Scroll::Bottom => Key::Char('G'),
+            };
+            self.key(key, spawn, fx);
+            return None;
+        }
+        let free = self.ui == Ui::Normal && !self.awaiting_key;
+        let pane = self
+            .focused_mut()
+            .filter(|p| free && p.term.modes() & mode::ALT_SCREEN == 0);
+        let Some(p) = pane else {
+            return Some(Token::Raw(key.bytes()));
+        };
+        // One line stays in view, so the eye can follow.
+        let page = (p.term.size().1 as i32 - 1).max(1);
+        match key {
+            Scroll::PageUp => p.term.scroll(page),
+            Scroll::PageDown => p.term.scroll(-page),
+            Scroll::Top => p.term.scroll(p.term.history() as i32),
+            Scroll::Bottom => p.term.scroll_bottom(),
+        }
+        None
+    }
+
+    pub fn end_drag(&mut self) {
+        self.drag = None;
+        if std::mem::take(&mut self.selecting) {
+            self.copy = Copy::default();
+        }
+    }
+
+    fn select_to(&mut self, start: (i32, usize), x: u16, y: u16) {
+        self.drag_at = (x, y);
+        if let (Some(r), Some(p)) = (self.focus_rect(), self.focused()) {
+            let line = (y.clamp(r.y, r.y + r.h - 1) - r.y) as i32 - p.term.offset() as i32;
+            let col = (x.clamp(r.x, r.x + r.w - 1) - r.x) as usize;
+            self.copy = Copy {
+                line,
+                col,
+                anchor: Some(start),
+                query: String::new(),
+            };
+            self.selecting = true;
+        }
+    }
+
+    /// Which way a selection held past the pane's edge scrolls; `None` when there is nothing to do.
+    pub fn edge(&self) -> Option<i32> {
+        if !self.selecting || !matches!(self.drag, Some(Drag::Select(_))) {
+            return None;
+        }
+        let (r, p, y) = (self.focus_rect()?, self.focused()?, self.drag_at.1);
+        // The pointer cannot leave the screen, so its first and last rows count as past the edge.
+        if (y < r.y || y == 0) && p.term.offset() < p.term.history() {
+            Some(1)
+        } else if (y >= r.y + r.h || y + 1 >= self.size.1) && p.term.offset() > 0 {
+            Some(-1)
+        } else {
+            None
+        }
+    }
+
+    pub fn edge_scroll(&mut self) {
+        let (Some(way), Some(Drag::Select(start))) = (self.edge(), self.drag.clone()) else {
+            return;
+        };
+        if let Some(p) = self.focused_mut() {
+            p.term.scroll(way * WHEEL_LINES);
+        }
+        self.select_to(start, self.drag_at.0, self.drag_at.1);
+    }
+
+    /// The pane whose scrolled-back badge is at this place.
+    fn badge_at(&self, x: u16, y: u16) -> Option<u64> {
+        let t = self.tab()?;
+        t.place(self.area()).0.into_iter().find_map(|(id, r)| {
+            let (from, text) = crate::compose::scroll_badge(self, t.pane(id)?, r)?;
+            let to = from + text.chars().count();
+            (y == r.y && (from..to).contains(&(x as usize))).then_some(id)
+        })
+    }
+
     pub fn on_tokens(&mut self, tokens: Vec<Token>, spawn: Spawn) -> Vec<Effect> {
         let mut fx = Vec::new();
         for t in tokens {
+            let t = match t {
+                Token::Scroll(k) => match self.scroll_key(k, spawn, &mut fx) {
+                    Some(t) => t,
+                    None => continue,
+                },
+                t => t,
+            };
             match t {
+                Token::Scroll(_) => {}
                 Token::Prefix if self.ui != Ui::Normal => {}
                 Token::Prefix if self.awaiting_key => {
                     self.awaiting_key = false;
@@ -1537,7 +1645,9 @@ impl State {
             self.drag = Some(Drag::Sidebar);
             return;
         }
-        if self.tabbar() && m.y == 0 && m.x >= area.x {
+        // A drag that began in a pane stays with it, wherever the pointer goes.
+        let dragging = self.drag.is_some() && (m.release || m.button & 32 != 0);
+        if !dragging && self.tabbar() && m.y == 0 && m.x >= area.x {
             if !m.release && m.button == 0 {
                 let hit = crate::compose::tabbar_items(self)
                     .into_iter()
@@ -1574,7 +1684,7 @@ impl State {
             }
             return;
         }
-        if m.x < area.x {
+        if !dragging && m.x < area.x {
             // Row 0 is the heading.
             let Some(row) = (m.y as usize).checked_sub(1) else {
                 return;
@@ -1634,24 +1744,21 @@ impl State {
                     return;
                 }
                 Some(Drag::Select(start)) => {
-                    if let (Some(r), Some(p)) = (self.focus_rect(), self.focused()) {
-                        let line =
-                            (m.y.clamp(r.y, r.y + r.h - 1) - r.y) as i32 - p.term.offset() as i32;
-                        let col = (m.x.clamp(r.x, r.x + r.w - 1) - r.x) as usize;
-                        self.copy = Copy {
-                            line,
-                            col,
-                            anchor: Some(start),
-                            query: String::new(),
-                        };
-                        self.selecting = true;
-                    }
+                    self.select_to(start, m.x, m.y);
                     return;
                 }
                 Some(Drag::Sidebar) | None => {}
             }
         }
+        let badge = (press && m.button == 0).then(|| self.badge_at(m.x, m.y));
         let Some(t) = self.tab_mut() else { return };
+        if let Some(id) = badge.flatten() {
+            t.focus = id;
+            if let Some(p) = t.pane_mut(id) {
+                p.term.scroll_bottom();
+            }
+            return;
+        }
         if press && !t.zoom {
             let mut path = Vec::new();
             if t.tree.find_border(area, m.x, m.y, &mut path) {
@@ -1667,7 +1774,8 @@ impl State {
         else {
             return;
         };
-        if id != t.focus {
+        // The wheel works on the pane under the pointer and leaves the focus alone.
+        if id != t.focus && m.button & 64 == 0 {
             // The first press on another pane only moves the focus there.
             if !m.release && m.button & !3 == 0 {
                 t.focus = id;
@@ -1706,7 +1814,7 @@ impl State {
                         (false, true) => b"\x1bOB",
                         (false, false) => b"\x1b[B",
                     };
-                    self.send_keys(arrow.repeat(WHEEL_LINES as usize));
+                    self.send_to(id, arrow.repeat(WHEEL_LINES as usize));
                 } else {
                     p.term.scroll(if up { WHEEL_LINES } else { -WHEEL_LINES });
                 }
@@ -1750,6 +1858,8 @@ impl State {
             })
             .collect();
         lines.push(format!("{prefix} {:<10} switch to tab 1 to 9", "1-9"));
+        lines.push("shift+pageup, shift+pagedown  scroll a page".into());
+        lines.push("shift+home, shift+end  scroll to the top or bottom".into());
         lines.push(format!(
             "{prefix} {:<10} send {prefix} to the program",
             prefix
@@ -1918,6 +2028,115 @@ mod tests {
                 && fuzzy("日", "日本")
         );
         assert!(!fuzzy("tsm", "muster") && !fuzzy("mm", "m") && !fuzzy("x", ""));
+    }
+
+    fn no_spawn(_: &State, _: Launch) -> io::Result<PaneRt> {
+        Err(io::Error::other("no"))
+    }
+
+    fn press(button: u16, x: u16, y: u16, release: bool) -> Token {
+        Token::Mouse(Mouse {
+            button,
+            x,
+            y,
+            release,
+        })
+    }
+
+    fn long() -> Vec<u8> {
+        (1..=90)
+            .map(|n| format!("row{n}"))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            .into_bytes()
+    }
+
+    #[test]
+    fn tr_11_scroll_keys_move_the_view_and_send_nothing() {
+        let (mut s, rx) = state(&long());
+        let mut at = |k| {
+            s.on_tokens(vec![Token::Scroll(k)], &mut no_spawn);
+            s.focused().unwrap().term.offset()
+        };
+        assert_eq!(at(Scroll::PageUp), 28);
+        assert_eq!(at(Scroll::PageUp), 56);
+        assert_eq!(at(Scroll::PageDown), 28);
+        assert_eq!(at(Scroll::Top), 61);
+        assert_eq!(at(Scroll::Bottom), 0);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn tr_11_scroll_keys_go_to_a_full_screen_program() {
+        let (mut s, rx) = state(b"\x1b[?1049h");
+        s.on_tokens(vec![Token::Scroll(Scroll::PageUp)], &mut no_spawn);
+        assert_eq!(rx.try_recv().unwrap(), b"\x1b[5;2~");
+    }
+
+    #[test]
+    fn tr_11_scroll_keys_move_by_pages_in_copy_mode() {
+        let (mut s, rx) = state(&long());
+        s.on_tokens(
+            vec![
+                Token::Prefix,
+                Token::Raw(b"[".to_vec()),
+                Token::Scroll(Scroll::Top),
+            ],
+            &mut no_spawn,
+        );
+        assert!(s.ui == Ui::Copy && s.focused().unwrap().term.offset() == 61);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn fr_08_the_badge_shows_the_position_and_a_click_returns() {
+        let (mut s, rx) = state(&long());
+        s.on_tokens(vec![Token::Scroll(Scroll::Top)], &mut no_spawn);
+        let row: String = crate::compose::compose(&s).lines[1]
+            .iter()
+            .map(|c| c.ch)
+            .collect();
+        assert!(row.ends_with(" ↑ 61/61 "), "{row}");
+        s.on_tokens(
+            vec![press(0, 80, 1, false), press(0, 80, 1, true)],
+            &mut no_spawn,
+        );
+        assert_eq!(s.focused().unwrap().term.offset(), 61);
+        s.on_tokens(
+            vec![press(0, 95, 1, false), press(0, 95, 1, true)],
+            &mut no_spawn,
+        );
+        assert_eq!(s.focused().unwrap().term.offset(), 0);
+        assert!(s.drag.is_none() && rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn fr_08_a_selection_past_the_edge_scrolls_until_release() {
+        let (mut s, _rx) = state(&long());
+        s.edge_scroll();
+        assert_eq!(s.focused().unwrap().term.offset(), 0);
+        s.on_tokens(
+            vec![press(0, 24, 2, false), press(32, 24, 0, false)],
+            &mut no_spawn,
+        );
+        assert_eq!(s.edge(), Some(1));
+        for _ in 0..40 {
+            s.edge_scroll();
+        }
+        assert_eq!(s.edge(), None);
+        let fx = s.on_tokens(vec![press(0, 24, 0, true)], &mut no_spawn);
+        let [Effect::Copy(text)] = fx.as_slice() else {
+            panic!("{fx:?}")
+        };
+        assert!(text.starts_with("row1\nrow2\n") && text.lines().count() == 63);
+        assert!(s.edge().is_none());
+        s.on_tokens(
+            vec![press(0, 24, 9, false), press(32, 24, 29, false)],
+            &mut no_spawn,
+        );
+        assert_eq!(s.edge(), Some(-1));
+        s.end_drag();
+        assert!(s.edge().is_none() && !s.selecting);
     }
 
     #[test]
