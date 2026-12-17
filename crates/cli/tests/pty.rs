@@ -138,7 +138,6 @@ impl Client {
         self.keys(&format!("\x02{key}"));
     }
 
-    // The tab row and the status bar together.
     fn bar(&self) -> String {
         let top = self.screen.first().cloned().unwrap_or_default();
         format!("{top} {}", self.screen.last().cloned().unwrap_or_default())

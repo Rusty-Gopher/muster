@@ -140,7 +140,6 @@ const TAB_KEEP: usize = 16;
 /// Below this many columns the tab row is packed tighter, as on a phone.
 const NARROW: usize = 80;
 
-/// The workspace name shown at the right of the tab row when the sidebar is hidden.
 pub fn workspace_tag(name: &str, cols: usize) -> String {
     let most = if cols < NARROW { 12 } else { 20 };
     name.chars()
@@ -488,7 +487,6 @@ pub fn compose(s: &State) -> Screen {
                 put(line, 1, &name, fg, bg, attr::BOLD);
                 let at = (x0 - 1).saturating_sub(count.len() + 1);
                 put(line, at, &count, if current { fg } else { t.dim }, bg, 0);
-                // The most urgent mark among the workspace's tabs.
                 let urgent = ws
                     .tabs
                     .iter()

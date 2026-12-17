@@ -51,7 +51,6 @@ pub struct PaneRt {
     pub name: Option<String>,
 }
 
-/// What a new pane runs.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
     pub cwd: Option<PathBuf>,
@@ -160,7 +159,6 @@ impl Tab {
         }
     }
 
-    /// The most urgent state among the tab's panes.
     pub fn status(&self) -> Status {
         let rank = |s: Status| match s {
             Status::Blocked => 3,
@@ -183,7 +181,6 @@ impl Tab {
         self.panes.iter().any(|p| p.active)
     }
 
-    /// The host of the focused pane, when it is an SSH pane.
     pub fn host(&self) -> Option<&str> {
         self.pane(self.focus).and_then(|p| p.host.as_deref())
     }
@@ -318,11 +315,9 @@ pub fn menu_label(a: Action) -> &'static str {
     }
 }
 
-/// What the pointer is dragging.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drag {
     Border(Vec<bool>),
-    /// The edge between the sidebar and the panes.
     Sidebar,
     /// A text selection that started at this line and column of the focused pane.
     Select((i32, usize)),
@@ -340,7 +335,6 @@ pub enum Effect {
     PickHost,
 }
 
-/// What the server does after a pane's notes are recorded.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Noted {
     pub copy: Option<String>,
@@ -366,9 +360,7 @@ pub struct State {
     pub drag: Option<Drag>,
     /// The tab last clicked and when, to tell a double click.
     last_click: Option<(usize, usize, Instant)>,
-    /// A mouse selection is being drawn.
     pub selecting: bool,
-    /// Where the pointer was last seen during a text selection.
     drag_at: (u16, u16),
 }
 
@@ -394,7 +386,6 @@ impl State {
         }
     }
 
-    /// The part of the screen that panes share.
     pub fn area(&self) -> Rect {
         let (w, h) = (self.size.0.max(1), self.size.1.max(1));
         let x = if self.sidebar && w >= self.config.sidebar_width + PANES_MIN {
@@ -449,7 +440,6 @@ impl State {
         t.pane_mut(t.focus)
     }
 
-    /// The focused pane's place on screen.
     pub fn focus_rect(&self) -> Option<Rect> {
         let t = self.tab()?;
         t.place(self.area())
@@ -475,7 +465,6 @@ impl State {
         })
     }
 
-    /// True when the pane is drawn right now.
     pub fn visible(&self, id: u64) -> bool {
         self.tab().is_some_and(|t| {
             if t.zoom {
@@ -814,7 +803,6 @@ impl State {
         self.select_to(start, self.drag_at.0, self.drag_at.1);
     }
 
-    /// The pane whose scrolled-back badge is at this place.
     fn badge_at(&self, x: u16, y: u16) -> Option<u64> {
         let t = self.tab()?;
         t.place(self.area()).0.into_iter().find_map(|(id, r)| {
@@ -1169,7 +1157,6 @@ impl State {
         }
     }
 
-    /// Shows the host picker with names the server read from the SSH config.
     pub fn show_hosts(&mut self, all: Vec<String>) {
         if all.is_empty() {
             self.message = Some("no hosts found in ~/.ssh/config".into());
@@ -1182,7 +1169,6 @@ impl State {
         }
     }
 
-    /// Opens a new tab after the current one.
     pub fn open_tab(
         &mut self,
         launch: Launch,
@@ -1601,7 +1587,6 @@ impl State {
                     self.run(*a, spawn, fx);
                 }
             } else if m.button & 32 != 0 {
-                // The entry under the pointer is the selected one.
                 let sel = row.unwrap_or(sel);
                 self.ui = Ui::Menu { x, y, items, sel };
             }

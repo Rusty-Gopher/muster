@@ -201,7 +201,6 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub accent: Color,
-    /// Text drawn on the accent colour.
     pub accent_fg: Color,
     pub bar_fg: Color,
     pub bar_bg: Color,
@@ -234,7 +233,6 @@ pub struct Config {
 pub struct HostStyle {
     pub color: Option<Color>,
     pub production: bool,
-    /// May programs on this host set the local clipboard.
     pub clipboard: bool,
 }
 

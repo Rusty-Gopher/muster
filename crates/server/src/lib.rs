@@ -98,7 +98,6 @@ struct Shared {
     inner: Mutex<Inner>,
     wake: Condvar,
     render_waiting: AtomicBool,
-    /// Threads currently waiting for `inner`.
     waiting: AtomicUsize,
     connections: AtomicUsize,
     next_pane: AtomicU64,

@@ -50,7 +50,6 @@ const MAX_RATIO: u16 = 900;
 pub const MIN_W: u16 = 5;
 pub const MIN_H: u16 = 3;
 
-/// Splits `total` cells into two parts with one border cell between them.
 fn halves(total: u16, ratio: u16) -> (u16, u16) {
     if total < 3 {
         return (total.max(1), 1);
@@ -59,7 +58,6 @@ fn halves(total: u16, ratio: u16) -> (u16, u16) {
     (a, total - 1 - a)
 }
 
-/// The two halves of a split and the border between them.
 fn parts(r: Rect, side_by_side: bool, ratio: u16) -> (Rect, Rect, Border) {
     if side_by_side {
         let (wa, wb) = halves(r.w, ratio);
@@ -145,7 +143,6 @@ impl Node {
         false
     }
 
-    /// Moves the border of the split at `path` to follow the pointer.
     pub fn set_border(&mut self, r: Rect, path: &[bool], x: u16, y: u16) {
         let Node::Split {
             side_by_side,
@@ -179,14 +176,12 @@ impl Node {
         }
     }
 
-    /// Exchanges the places of two panes.
     pub fn swap(&mut self, a: u64, b: u64) {
         self.replace(a, u64::MAX);
         self.replace(b, a);
         self.replace(u64::MAX, b);
     }
 
-    /// Renames a leaf; used when a pane is restarted in place.
     pub fn replace(&mut self, old: u64, new: u64) {
         match self {
             Node::Leaf(id) if *id == old => *id = new,
@@ -198,7 +193,6 @@ impl Node {
         }
     }
 
-    /// Puts `new` beside or below the leaf `target`.
     pub fn split(&mut self, target: u64, side_by_side: bool, new: u64) -> bool {
         match self {
             Node::Leaf(id) if *id == target => {

@@ -131,7 +131,6 @@ impl Input {
         self.prefix_kitty = format!("\x1b[{};5u", prefix as u32 + 0x60).into_bytes();
     }
 
-    /// True when bytes are held back waiting to see whether a marker completes.
     pub fn has_pending(&self) -> bool {
         self.state == State::Normal && !self.pending.is_empty()
     }

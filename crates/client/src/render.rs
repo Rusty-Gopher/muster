@@ -73,7 +73,6 @@ impl Renderer {
         }
     }
 
-    /// Appends the bytes that bring the outer terminal up to date with `f`.
     pub fn draw(&mut self, f: &Frame, term: (u16, u16), out: &mut Vec<u8>) {
         out.extend_from_slice(b"\x1b[?2026h\x1b[?25l");
         if self.size != (f.cols, f.rows) {

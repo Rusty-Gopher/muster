@@ -177,7 +177,6 @@ impl Default for Palette {
     }
 }
 
-/// What the client needs to draw a pane.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     pub cols: u16,
