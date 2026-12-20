@@ -1693,6 +1693,29 @@ fn tr_04_full_screen_programs_draw_take_keys_and_give_the_screen_back() {
 }
 
 #[test]
+fn tr_10_stalled_pane_rejects_a_whole_paste_and_recovers() {
+    let s = server("stalled");
+    let mut a = attach(&s, hello(100, 24));
+    a.keys("stty raw -echo; echo ready$((1+1)); while ! test -f resume; do sleep .05; done; head -c $((9*1024*1024)) | wc -c; stty sane\r");
+    a.wait_for("ready2");
+    for byte in *b"ab" {
+        a.keys("\x1b[200~");
+        for _ in 0..9 {
+            a.send(ClientMsg::Input(vec![byte; 1 << 20]));
+        }
+        a.keys("\x1b[201~");
+    }
+    a.wait_bar("input dropped");
+    a.prefix("c");
+    assert_eq!(a.value("echo live"), "live");
+    std::fs::write(s.dir.join("resume"), "").unwrap();
+    a.prefix("1");
+    a.wait_for("9437184");
+    a.settle();
+    assert_eq!(a.value("echo recovered"), "recovered");
+}
+
+#[test]
 fn tr_10_a_sixteen_megabyte_paste_arrives_intact() {
     let s = server("tr10b");
     let mut a = attach(&s, hello(80, 24));
