@@ -455,6 +455,20 @@ impl Pane {
         self.held = None;
     }
 
+    pub fn limit_history(&mut self, lines: usize, bytes: usize) {
+        // Reserve headroom for row metadata and cells with extra attributes.
+        let row = 64 + self.size().0 as usize * 32;
+        let limit = lines.min(bytes / row);
+        if limit != self.scrollback {
+            self.scrollback = limit;
+            self.term.set_options(Config {
+                scrolling_history: limit,
+                kitty_keyboard: self.kitty,
+                ..Config::default()
+            });
+        }
+    }
+
     /// Tells the pane whether the outer terminal has the kitty keyboard protocol.
     pub fn set_kitty(&mut self, on: bool) {
         if self.kitty != on {
@@ -1173,6 +1187,23 @@ mod tests {
         p.parser.advance(&mut p.term, "\u{9d}0;EVIL\x07".as_bytes());
         p.parser.advance(&mut p.term, b"\x9d0;EVIL\x07");
         assert!(!p.events.try_iter().any(|e| matches!(e, Event::Title(_))));
+    }
+
+    #[test]
+    fn nfr_06_history_shrinks_on_budget_and_width_changes() {
+        let mut p = Pane::new(120, 12, 100_000);
+        p.limit_history(100_000, 1 << 20);
+        for _ in 0..100 {
+            p.feed("界a\r\n".repeat(1000).as_bytes());
+        }
+        assert_eq!(p.history(), (1 << 20) / (64 + 120 * 32));
+        p.resize(240, 12);
+        p.limit_history(100_000, 1 << 20);
+        p.set_kitty(true);
+        p.feed(&b"abc\r\n".repeat(500));
+        assert_eq!(p.history(), (1 << 20) / (64 + 240 * 32));
+        p.limit_history(4, 1 << 20);
+        assert_eq!(p.history(), 4);
     }
 
     #[test]

@@ -412,6 +412,25 @@ impl State {
         for tab in self.workspaces.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
             tab.relayout(area);
         }
+        self.rebalance_history();
+    }
+
+    fn rebalance_history(&mut self) {
+        let count: usize = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| t.panes.len())
+            .sum();
+        let share = (self.config.scrollback_mib << 20) / count.max(1);
+        for pane in self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs)
+            .flat_map(|t| &mut t.panes)
+        {
+            pane.term.limit_history(self.config.scrollback, share);
+        }
     }
 
     pub fn apply_config(&mut self, config: Config) {
@@ -517,6 +536,7 @@ impl State {
                 active: 0,
             });
             self.ws = 0;
+            self.rebalance_history();
         }
         Ok(())
     }
@@ -676,6 +696,7 @@ impl State {
         } else {
             let area = self.area();
             self.workspaces[wi].tabs[ti].relayout(area);
+            self.rebalance_history();
         }
         pane
     }
@@ -700,6 +721,7 @@ impl State {
                 self.ui = Ui::Normal;
             }
         }
+        self.rebalance_history();
         tab
     }
 

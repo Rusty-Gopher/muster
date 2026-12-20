@@ -214,6 +214,7 @@ pub struct Config {
     pub prefix: char,
     pub mouse: bool,
     pub scrollback: usize,
+    pub scrollback_mib: usize,
     pub osc52_write: bool,
     pub sidebar: bool,
     pub sidebar_width: u16,
@@ -243,6 +244,7 @@ impl Default for Config {
             prefix: 'b',
             mouse: true,
             scrollback: 4_000,
+            scrollback_mib: 192,
             osc52_write: true,
             sidebar: true,
             sidebar_width: 24,
@@ -538,6 +540,9 @@ impl Config {
                     }
                 }
                 ("osc52_write", Value::Boolean(b)) => c.osc52_write = *b,
+                ("scrollback_mib", Value::Integer(n)) if (1..=1024).contains(n) => {
+                    c.scrollback_mib = *n as usize
+                }
                 ("scrollback", Value::Integer(n)) if (0..=100_000).contains(n) => {
                     c.scrollback = *n as usize
                 }
