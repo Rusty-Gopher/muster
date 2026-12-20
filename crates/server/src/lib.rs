@@ -9,6 +9,7 @@ pub mod copy;
 pub mod input;
 pub mod keys;
 pub mod layout;
+mod queue;
 pub mod ssh;
 pub mod state;
 
@@ -463,7 +464,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     let (cols, rows) = (st.area().w, st.area().h);
     if launch.dormant {
         let master = std::os::fd::OwnedFd::from(File::open("/dev/null")?);
-        let (input, _) = sync_channel(1);
+        let (input, _) = queue::channel(1);
         let id = sh.next_pane.fetch_add(1, Ordering::SeqCst);
         let term = Pane::new(cols, rows, st.config.scrollback);
         return Ok(PaneRt {
@@ -554,11 +555,11 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     children.push((pid, alive.clone()));
     drop((children, child));
 
-    let (input, rx) = sync_channel::<Vec<u8>>(256);
+    let (input, rx) = queue::channel(256);
     let mut writer = File::from(master.try_clone()?);
     std::thread::spawn(move || {
         for chunk in rx {
-            if writer.write_all(&chunk).is_err() {
+            if writer.write_all(&chunk.bytes).is_err() {
                 break;
             }
         }

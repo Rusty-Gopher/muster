@@ -6,6 +6,7 @@ use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Scroll, Token};
 use crate::keys::{self, Key};
 use crate::layout::{self, Border, Dir, MIN_H, MIN_W, Node, Rect};
+use crate::queue;
 use muster_proto::mode;
 use muster_term::{Notes, Palette, Pane, Status, clean_label};
 use rustix::process::{Pid, Signal};
@@ -15,7 +16,6 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -35,7 +35,7 @@ pub struct PaneRt {
     pub id: u64,
     pub term: Pane,
     pub master: OwnedFd,
-    pub input: SyncSender<Vec<u8>>,
+    pub input: queue::Input,
     pub title: String,
     pub pid: u32,
     /// Cleared once the shell has been reaped, after which `pid` may belong to another process.
@@ -721,7 +721,8 @@ impl State {
             p.status = Status::Unknown;
         }
         if p.input.try_send(bytes).is_err() {
-            self.message = Some("input dropped: the program is not reading".into());
+            self.message =
+                Some("input dropped: entire input rejected, queue full or closed".into());
         }
     }
 
@@ -1856,10 +1857,10 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{Receiver, sync_channel};
+    use std::sync::mpsc::Receiver;
 
-    fn pane(id: u64, setup: &[u8]) -> (PaneRt, Receiver<Vec<u8>>) {
-        let (input, rx) = sync_channel(64);
+    fn pane(id: u64, setup: &[u8]) -> (PaneRt, Receiver<queue::Write>) {
+        let (input, rx) = queue::channel(64);
         let mut term = Pane::new(76, 29, 100);
         term.feed(setup);
         let master = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
@@ -1883,7 +1884,7 @@ mod tests {
         )
     }
 
-    fn state(setup: &[u8]) -> (State, Receiver<Vec<u8>>) {
+    fn state(setup: &[u8]) -> (State, Receiver<queue::Write>) {
         let mut s = State::new(Config::default());
         s.size = (100, 30);
         let (p, rx) = pane(1, setup);
@@ -1935,10 +1936,10 @@ mod tests {
             }
         );
         click(&mut s, 0, 30, 6);
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[<0;7;6M");
+        assert_eq!(rx.try_recv().unwrap().bytes, b"\x1b[<0;7;6M");
         let (mut s, rx) = state(b"\x1b[?1000h");
         click(&mut s, 0, 24, 1);
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[M !!");
+        assert_eq!(rx.try_recv().unwrap().bytes, b"\x1b[M !!");
     }
 
     #[test]
@@ -1964,7 +1965,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let (mut s, rx) = state(b"\x1b[?1003h\x1b[?1006h");
         click(&mut s, 35, 30, 6);
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[<35;7;6M");
+        assert_eq!(rx.try_recv().unwrap().bytes, b"\x1b[<35;7;6M");
     }
 
     #[test]
@@ -2055,7 +2056,7 @@ mod tests {
     fn tr_11_scroll_keys_go_to_a_full_screen_program() {
         let (mut s, rx) = state(b"\x1b[?1049h");
         s.on_tokens(vec![Token::Scroll(Scroll::PageUp)], &mut no_spawn);
-        assert_eq!(rx.try_recv().unwrap(), b"\x1b[5;2~");
+        assert_eq!(rx.try_recv().unwrap().bytes, b"\x1b[5;2~");
     }
 
     #[test]
@@ -2219,9 +2220,12 @@ mod tests {
             &mut |_, _| Err(io::Error::other("no")),
         );
         assert_eq!(
-            rx1.try_iter().collect::<Vec<_>>(),
+            rx1.try_iter().map(|w| w.bytes.clone()).collect::<Vec<_>>(),
             vec![b"one".to_vec(), b"p".to_vec()]
         );
-        assert_eq!(rx2.try_iter().collect::<Vec<_>>(), vec![b"two".to_vec()]);
+        assert_eq!(
+            rx2.try_iter().map(|w| w.bytes.clone()).collect::<Vec<_>>(),
+            vec![b"two".to_vec()]
+        );
     }
 }
