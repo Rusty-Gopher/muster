@@ -793,6 +793,35 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
         }
     });
 
+    // Coalesce resize bursts. Hidden histories can take several milliseconds
+    // each to reflow, so yield the state lock between tabs.
+    let (resize_tx, resize_rx) = sync_channel(1);
+    let background = Arc::clone(sh);
+    std::thread::spawn(move || {
+        while resize_rx.recv().is_ok() {
+            'settle: loop {
+                match resize_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(()) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                for i in 0.. {
+                    if resize_rx.try_recv().is_ok() {
+                        continue 'settle;
+                    }
+                    let mut g = background.lock();
+                    if g.generation != my_gen {
+                        return;
+                    }
+                    if !g.state.resize_tab(i) {
+                        break 'settle;
+                    }
+                    drop(g);
+                    std::thread::yield_now();
+                }
+            }
+        }
+    });
     let mut parser = Input::new(sh.lock().state.config.prefix_byte());
     let mut scroll_at: Option<Instant> = None;
     'client: loop {
@@ -822,7 +851,8 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     break;
                 }
                 g.state.size = (cols, rows);
-                g.state.relayout();
+                g.state.resize_visible();
+                let _ = resize_tx.try_send(());
                 g.dirty = true;
                 g.full = true;
                 drop(g);
@@ -999,7 +1029,10 @@ fn render(sh: &Shared, conn: &Conn, my_gen: u64) {
         }
         last = screen.lines;
         last_meta = Some(meta);
-        std::thread::sleep(FRAME_GAP);
+        // Let the first key echo follow a resize without waiting a frame.
+        if !resized {
+            std::thread::sleep(FRAME_GAP);
+        }
     }
 }
 

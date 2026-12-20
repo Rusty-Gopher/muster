@@ -415,6 +415,29 @@ impl State {
         self.rebalance_history();
     }
 
+    pub(crate) fn resize_visible(&mut self) {
+        let area = self.area();
+        if let Some(t) = self.tab_mut() {
+            t.relayout(area);
+        }
+        self.rebalance_history();
+    }
+
+    pub(crate) fn resize_tab(&mut self, index: usize) -> bool {
+        let area = self.area();
+        let Some(t) = self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs)
+            .nth(index)
+        else {
+            return false;
+        };
+        t.relayout(area);
+        self.rebalance_history();
+        true
+    }
+
     fn rebalance_history(&mut self) {
         let count: usize = self
             .workspaces
@@ -837,6 +860,7 @@ impl State {
 
     pub fn on_tokens(&mut self, tokens: Vec<Token>, spawn: Spawn) -> Vec<Effect> {
         let mut fx = Vec::new();
+        let before = self.focused().map(|p| p.id);
         for t in tokens {
             let t = match t {
                 Token::Scroll(k) => match self.scroll_key(k, spawn, &mut fx) {
@@ -899,6 +923,9 @@ impl State {
                 }
                 Token::Mouse(m) => self.mouse(m, spawn, &mut fx),
             }
+        }
+        if self.focused().map(|p| p.id) != before {
+            self.resize_visible();
         }
         fx
     }
