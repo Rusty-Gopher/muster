@@ -5,6 +5,9 @@ use std::io::{BufRead, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+const INPUT_NOTIFICATIONS: &str =
+    "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input";
+
 const EVENTS: &[(&str, &str)] = &[
     ("UserPromptSubmit", "working"),
     ("PreToolUse", "working"),
@@ -42,6 +45,23 @@ fn command(script: &Path, state: &str) -> String {
     format!("sh '{}' {state}", script.display())
 }
 
+fn has_command(group: &Value, cmd: &str) -> bool {
+    let Value::Object(fields) = group else {
+        return false;
+    };
+    let Some((_, Value::Array(entries))) = fields.iter().find(|(k, _)| k == "hooks") else {
+        return false;
+    };
+    entries.iter().any(|e| {
+        let Value::Object(props) = e else {
+            return false;
+        };
+        props
+            .iter()
+            .any(|(k, v)| k == "command" && matches!(v,Value::Str(s) if s==cmd))
+    })
+}
+
 /// Adds muster's hooks to the settings. Returns false when they were all there already.
 pub fn add_hooks(settings: &mut Value, script: &Path) -> Result<bool, String> {
     let Value::Object(root) = settings else {
@@ -62,19 +82,25 @@ pub fn add_hooks(settings: &mut Value, script: &Path) -> Result<bool, String> {
             return Err(format!("\"hooks.{event}\" in settings.json is not a list"));
         };
         let cmd = command(script, state);
-        if json::pretty(&Value::Array(groups.clone()))
-            .contains(&json::pretty(&Value::Str(cmd.clone())).trim().to_string())
-        {
-            continue;
-        }
+        let installed = groups.iter().any(|g| has_command(g, &cmd));
         let hook = Value::Object(vec![
             ("type".into(), Value::Str("command".into())),
             ("command".into(), Value::Str(cmd)),
         ]);
-        groups.push(Value::Object(vec![(
-            "hooks".into(),
-            Value::Array(vec![hook]),
-        )]));
+        let mut group = vec![("hooks".into(), Value::Array(vec![hook]))];
+        if *event == "Notification" {
+            // Only migrate the standalone group created by older versions.
+            let old = Value::Object(group.clone());
+            group.push(("matcher".into(), Value::Str(INPUT_NOTIFICATIONS.into())));
+            for existing in groups.iter_mut().filter(|g| **g == old) {
+                *existing = Value::Object(group.clone());
+                changed = true;
+            }
+        }
+        if installed {
+            continue;
+        }
+        groups.push(Value::Object(group));
         changed = true;
     }
     Ok(changed)
@@ -238,6 +264,22 @@ mod tests {
         }
         assert_eq!(add_hooks(&mut v, script), Ok(false));
         assert_eq!(json::pretty(&v), text);
+    }
+
+    #[test]
+    fn fr_13_only_requests_for_input_mark_a_session_blocked() {
+        let types: Vec<_> = INPUT_NOTIFICATIONS.split('|').collect();
+        for kind in ["idle_prompt", "auth_success", "agent_completed"] {
+            assert!(!types.contains(&kind));
+        }
+        for kind in [
+            "permission_prompt",
+            "agent_needs_input",
+            "elicitation_dialog",
+            "elicitation_url_dialog",
+        ] {
+            assert!(types.contains(&kind));
+        }
     }
 
     #[test]

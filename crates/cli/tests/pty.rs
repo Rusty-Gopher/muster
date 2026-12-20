@@ -1131,6 +1131,25 @@ fn fr_16_setup_shows_the_diff_and_writes_only_after_yes() {
     assert!(setup(&home, "y\n").contains("already set up"));
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
 
+    let matcher = "\"matcher\": \"permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input\"";
+    assert!(text.contains(matcher));
+    let legacy = format!(
+        "{{\"hooks\":{{\"Notification\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"sh '{}' blocked\"}}]}},{{\"matcher\":\"idle_prompt\",\"hooks\":[{{\"type\":\"command\",\"command\":\"mine\"}}]}}]}}}}",
+        script.display()
+    );
+    std::fs::write(&settings, &legacy).unwrap();
+    assert!(setup(&home, "n\n").contains(matcher));
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), legacy);
+    assert!(setup(&home, "y\n").contains("Done."));
+    let upgraded = std::fs::read_to_string(&settings).unwrap();
+    assert_eq!(upgraded.matches(matcher).count(), 1);
+    assert_eq!(upgraded.matches("claude-status.sh' blocked").count(), 2);
+    assert!(
+        upgraded.contains("\"matcher\": \"idle_prompt\"")
+            && upgraded.contains("\"command\": \"mine\"")
+    );
+    assert!(setup(&home, "y\n").contains("already set up"));
+
     let real = home.join("real.json");
     std::fs::write(&real, "{}\n").unwrap();
     std::fs::remove_file(&settings).unwrap();
