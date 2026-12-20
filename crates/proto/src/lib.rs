@@ -500,6 +500,9 @@ impl ServerMsg {
                         }
                         for slot in comb.iter_mut().take(k) {
                             *slot = r.char()?;
+                            if *slot == '\0' {
+                                return Err(Invalid("empty combining mark"));
+                            }
                         }
                         let (fg, bg) = (r.color()?, r.color()?);
                         let attrs = r.u16()?;
@@ -644,6 +647,18 @@ mod tests {
         let pos = env.windows(10).position(|w| w == b"LD_PRELOAD").unwrap();
         env[pos] = b'l';
         assert_eq!(ClientMsg::decode(body(&env)), Err(Invalid("bad variable")));
+    }
+
+    #[test]
+    fn rejects_empty_wire_marks_that_would_shift_on_reencoding() {
+        let input = [
+            2, 1, 0, 5, 0, 0, 0, 0, 0, 2, 0, 0, 32, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0,
+            54, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        assert_eq!(
+            ServerMsg::decode(&input),
+            Err(Invalid("empty combining mark"))
+        );
     }
 
     #[test]
