@@ -1,10 +1,16 @@
 # muster
 
-A multi-tab Linux terminal for running agents side by side. Claude Code can ask
-Codex for a review with `codex exec "review this change"` and read the reply.
+A multi-tab terminal for Linux. Run shells and agents side by side, split panes,
+and reconnect from another device. Agents can exchange messages through their own tools.
 
-Install from the repo with `cargo install --locked --path crates/cli`, then run `muster`.
-`Ctrl+B ?` shows shortcuts. `Ctrl+B q` detaches.
+![Switching tabs, splitting panes and reconnecting to a sample session](assets/demo.gif)
+
+## Run
+
+[Download the Linux x86_64 release](https://github.com/Rusty-Gopher/muster/releases)
+or install from the repository with `cargo install --locked --path crates/cli`.
+
+Run `muster`. Press `Ctrl+B ?` for shortcuts or `Ctrl+B q` to detach.
 
 ## Safe by design
 

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const HELP: &str = "muster - terminal multiplexer for Claude Code
+const HELP: &str = "muster - terminal multiplexer for Linux
 
 Usage:
   muster               attach, starting the server if needed
