@@ -26,7 +26,7 @@ const SIDEBAR_MAX: u16 = 60;
 
 const MAX_NAME: usize = 64;
 const MAX_TABS: usize = 64;
-const MAX_PANES: usize = 16;
+pub(crate) const MAX_PANES: usize = 16;
 const WHEEL_LINES: i32 = 3;
 const RESIZE_STEP: u16 = 50;
 const ACTIVE_FOR: Duration = Duration::from_secs(3);
@@ -91,7 +91,7 @@ impl PaneRt {
     }
 
     /// Working directory of whatever runs in the foreground (TR-8).
-    fn cwd(&self) -> Option<PathBuf> {
+    pub(crate) fn cwd(&self) -> Option<PathBuf> {
         let front = tcgetpgrp(&self.master)
             .ok()
             .map(|p| p.as_raw_nonzero().get() as u32);
@@ -1203,18 +1203,8 @@ impl State {
     ) -> Result<usize, String> {
         let mut made: Vec<Tab> = Vec::new();
         for spec in tabs.iter().take(MAX_TABS) {
-            let launch = Launch {
-                cwd: spec.dir.clone(),
-                host: spec.host.clone(),
-                dormant: dormant && spec.host.is_some(),
-                ..Launch::default()
-            };
-            match spawn(self, launch) {
-                Ok(pane) => {
-                    let mut tab = Tab::new(pane);
-                    tab.name = spec.name.clone();
-                    made.push(tab);
-                }
+            match crate::restore::spawn_tab(self, spec, dormant, spawn) {
+                Ok(tab) => made.push(tab),
                 Err(e) => {
                     made.iter()
                         .flat_map(|t| t.panes.iter())
@@ -1262,16 +1252,8 @@ impl State {
                 if let Some(n) = &t.name {
                     out.push_str(&format!("name = {}\n", quote(n)));
                 }
-                match t.pane(t.focus) {
-                    Some(PaneRt { host: Some(h), .. }) => {
-                        out.push_str(&format!("host = {}\n", quote(h)))
-                    }
-                    Some(p) => {
-                        if let Some(dir) = p.cwd().and_then(|d| d.to_str().map(String::from)) {
-                            out.push_str(&format!("dir = {}\n", quote(&dir)));
-                        }
-                    }
-                    None => {}
+                if crate::restore::write_tab(t, &mut out).is_none() {
+                    return String::new();
                 }
             }
         }

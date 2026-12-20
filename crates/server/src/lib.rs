@@ -10,6 +10,7 @@ pub mod input;
 pub mod keys;
 pub mod layout;
 mod queue;
+mod restore;
 pub mod ssh;
 pub mod state;
 

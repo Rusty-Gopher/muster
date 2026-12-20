@@ -16,6 +16,7 @@ pub struct TabSpec {
     pub name: Option<String>,
     pub dir: Option<PathBuf>,
     pub host: Option<String>,
+    pub(crate) saved: Option<crate::restore::Saved>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +286,7 @@ fn home_path(s: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn tab_specs(v: Option<&Value>) -> Result<Vec<TabSpec>, String> {
+pub(crate) fn tab_specs(v: Option<&Value>) -> Result<Vec<TabSpec>, String> {
     let Some(Value::Array(items)) = v else {
         return Err("needs at least one [[tab]]".into());
     };
@@ -345,7 +346,11 @@ pub fn parse_layout(text: &str) -> Result<Vec<(String, Vec<TabSpec>)>, String> {
         return Err("no workspace".into());
     };
     let mut out = Vec::new();
-    for space in spaces.iter().take(MAX_SPEC_SPACES) {
+    if spaces.is_empty() || spaces.len() > MAX_SPEC_SPACES {
+        return Err("invalid workspace count".into());
+    }
+    let mut total = 0;
+    for space in spaces {
         let Value::Table(t) = space else {
             return Err("workspace must be a table".into());
         };
@@ -355,7 +360,22 @@ pub fn parse_layout(text: &str) -> Result<Vec<(String, Vec<TabSpec>)>, String> {
             .map(muster_term::clean_label)
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "main".into());
-        out.push((name, tab_specs(t.get("tab"))?));
+        let Some(Value::Array(items)) = t.get("tab") else {
+            return Err("missing tabs".into());
+        };
+        if items.is_empty() || items.len() > MAX_SPEC_TABS {
+            return Err("invalid tab count".into());
+        }
+        let mut tabs = Vec::new();
+        for item in items {
+            let tab = crate::restore::parse(item)?;
+            total += tab.saved.as_ref().map_or(1, |s| s.panes.len());
+            if total > 256 {
+                return Err("too many restored panes".into());
+            }
+            tabs.push(tab);
+        }
+        out.push((name, tabs));
     }
     Ok(out)
 }
@@ -736,12 +756,14 @@ mod tests {
                 TabSpec {
                     name: Some("edit".into()),
                     dir: Some("/srv/api".into()),
-                    host: None
+                    host: None,
+                    saved: None
                 },
                 TabSpec {
                     name: None,
                     dir: None,
-                    host: Some("web1".into())
+                    host: Some("web1".into()),
+                    saved: None
                 }
             ]
         );

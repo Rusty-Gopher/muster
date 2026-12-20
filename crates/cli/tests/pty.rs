@@ -1477,6 +1477,13 @@ fn fr_03_layout_comes_back_after_the_server_is_killed_and_not_after_a_clean_exit
         a.prefix("T");
         a.keys("work \"tab\"\r");
         a.wait_bar("work \"tab\"");
+        a.prefix("v");
+        a.wait_for("│");
+        a.prefix("-");
+        a.wait_for("─");
+        a.keys(&format!("cd '{}'\r", sub.display()));
+        a.prefix("P");
+        a.keys("saved-pane\r");
         a.prefix("s");
         a.wait_for("ssh to:");
         a.keys("web\r");
@@ -1485,9 +1492,9 @@ fn fr_03_layout_comes_back_after_the_server_is_killed_and_not_after_a_clean_exit
         a.keys("second\r");
         a.wait_bar("second ");
         let start = Instant::now();
-        while !std::fs::read_to_string(&layout)
-            .is_ok_and(|t| t.contains("second") && t.contains("project"))
-        {
+        while !std::fs::read_to_string(&layout).is_ok_and(|t| {
+            t.contains("second") && t.contains("project") && t.contains("saved-pane")
+        }) {
             assert!(
                 start.elapsed() < Duration::from_secs(15),
                 "layout never saved"
@@ -1519,8 +1526,10 @@ fn fr_03_layout_comes_back_after_the_server_is_killed_and_not_after_a_clean_exit
     b.wait_bar("main ");
     assert_eq!(
         list(&s),
-        "main (current)\n  1 work \"tab\" *\n  2 web1 [disconnected]\nsecond\n  1 shell *\n"
+        "main (current)\n  1 work \"tab\" (3 panes) *\n  2 web1 [disconnected]\nsecond\n  1 shell *\n"
     );
+    b.wait_for("│");
+    b.wait_for("─");
     assert_eq!(b.value("pwd"), sub.display().to_string());
     assert_eq!(std::fs::read_to_string(s.dir.join("ssh-args")).unwrap(), "");
     b.prefix("2");
