@@ -1,6 +1,8 @@
 """Rebuild twice from local sources. Never install or publish."""
 import argparse
+import gzip
 import hashlib
+import tarfile
 import json
 import os
 from pathlib import Path
@@ -36,16 +38,28 @@ def build(root):
     meta = json.loads(run("cargo", "metadata", "--locked", "--offline",
                           "--format-version=1", cwd=root, env=env))
     components = []
+    notices = []
     for package in meta["packages"]:
         if package["id"] in ids:
             name, version = package["name"], package["version"]
+            if package["source"]:
+                folder = Path(package["manifest_path"]).parent
+                files = {f.name.lower(): f for f in folder.iterdir() if f.is_file()}
+                # Prefer MIT when the dependency offers a choice.
+                license_file = "license-mit" if "MIT" in package["license"] else "license-apache"
+                if license_file not in files:
+                    raise SystemExit(f"Review license for {name} {version}")
+                notices.append(f"{name} {version}\n{files[license_file].read_text()}")
+                for extra in ("notice", "notice.txt", "license-third-party", "license-unicode"):
+                    if extra in files:
+                        notices.append(files[extra].read_text())
             components.append(dict(type="library" if name != "muster" else "application",
                                    name=name, version=version,
                                    purl=f"pkg:cargo/{name}@{quote(version)}"))
     if len(components) != len(ids) or len(ids) > 60:
         raise SystemExit(f"Check dependency count and metadata ({len(ids)} crates)")
     binary = root / "target" / args.target / "release" / "muster"
-    return binary, components
+    return binary, components, notices
 
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -63,15 +77,31 @@ with tempfile.TemporaryDirectory() as tmp:
     roots = [Path(tmp) / name for name in ("first", "second")]
     for root in roots:
         root.mkdir()
-    first, components = build(roots[0])
-    second, other = build(roots[1])
-    if digest(first) != digest(second) or components != other:
+    first, components, notices = build(roots[0])
+    second, other, other_notices = build(roots[1])
+    if digest(first) != digest(second) or components != other or notices != other_notices:
         raise SystemExit("Rebuild mismatch")
-    shutil.copy(first, out / "muster")
-    shutil.copyfile("dist/Apache-2.0.txt", out / "LICENSE")
+    version = next(c["version"] for c in components if c["name"] == "muster")
+    platform = "linux-" + args.target.split("-")[0]
+    stem = f"muster-v{version}-{platform}"
+    bundle = Path(tmp) / stem
+    bundle.mkdir()
+    shutil.copy(first, out / f"muster-{platform}")
+    shutil.copy(first, bundle / "muster")
+    shutil.copyfile("LICENSE", bundle / "LICENSE")
+    (bundle / "THIRD-PARTY-NOTICES").write_text("\n\n".join(notices))
     for asset in ("muster.1", "muster.bash"):
-        shutil.copyfile(Path("dist") / asset, out / asset)
-    write(out / "sbom.cdx.json", dict(bomFormat="CycloneDX", specVersion="1.5",
+        shutil.copyfile(Path("dist") / asset, bundle / asset)
+    with (out / f"{stem}.tar.gz").open("wb") as stream:
+        with gzip.GzipFile(filename="", fileobj=stream, mode="wb", mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode="w") as archive:
+                for asset in sorted(bundle.iterdir()):
+                    info = tarfile.TarInfo(f"{stem}/{asset.name}")
+                    info.size = asset.stat().st_size
+                    info.mode = 0o755 if asset.name == "muster" else 0o644
+                    with asset.open("rb") as src:
+                        archive.addfile(info, src)
+    write(out / f"muster-v{version}.sbom.json", dict(bomFormat="CycloneDX", specVersion="1.5",
                                       version=1, components=components))
     write(out / "provenance.json", dict(
         commit=run("git", "rev-parse", "HEAD"),
