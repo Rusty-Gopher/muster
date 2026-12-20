@@ -156,7 +156,10 @@ impl Client {
     }
 
     fn settle(&mut self) {
-        while self.pump(Duration::from_millis(150)) {}
+        let start = Instant::now();
+        while self.pump(Duration::from_millis(150)) {
+            assert!(start.elapsed() < Duration::from_secs(15));
+        }
     }
 
     fn text(&self) -> String {
@@ -1812,13 +1815,16 @@ fn nfr_measurements() {
     let cold = Instant::now();
     let child = spawn(&d);
     while UnixStream::connect(socket_path(&d)).is_err() {
+        assert!(cold.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_micros(200));
     }
     let s = Server { dir: d, child };
     let mut a = attach(&s, hello(120, 40));
     while a.screen.is_empty() {
+        assert!(cold.elapsed() < Duration::from_secs(10));
         a.pump(Duration::from_millis(1));
     }
+    let cold_time = cold.elapsed();
     eprintln!("TR-16  cold start to first frame: {:?}", cold.elapsed());
     a.wait_for("$");
     drop(a);
@@ -1827,6 +1833,7 @@ fn nfr_measurements() {
         let t = Instant::now();
         let mut b = attach(&s, hello(120, 40));
         while b.screen.is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
             b.pump(Duration::from_millis(1));
         }
         warm.push(t.elapsed());
@@ -1877,7 +1884,7 @@ fn nfr_measurements() {
     let used = (cpu_ticks(pid) - c0) as f64 / hz / t0.elapsed().as_secs_f64() * 100.0;
     eprintln!("NFR-5  server CPU with 20 quiet panes, client attached: {used:.2}% of one core");
     eprintln!(
-        "NFR-6  server memory with 20 fresh panes: {} MB",
+        "NFR-6  server memory with 20 fresh panes: {} MiB",
         proc_field(pid, "status", "VmRSS:") / 1024
     );
 
@@ -1887,14 +1894,63 @@ fn nfr_measurements() {
         } else {
             a.prefix("n");
         }
-        a.keys("seq -f 'scrollback filler line number %.0f with some more text to make it longer' 1 12000 | cat; clear\r");
-        a.settle();
+        a.keys(&format!("seq -f 'scrollback filler line number %.0f with some more text to make it longer' 1 12000 && echo FILLED-$(({n}+100))\r"));
+        a.wait_for(&format!("FILLED-{}", n + 100));
     }
-    std::thread::sleep(Duration::from_secs(8));
+    let rss = proc_field(pid, "status", "VmRSS:") * 1024;
     eprintln!(
-        "NFR-6  server memory with 20 panes at full scrollback, 120 columns wide: {} MB",
-        proc_field(pid, "status", "VmRSS:") / 1024
+        "NFR-6  20 full scrollbacks at 120 columns: {} MiB",
+        rss / 1024 / 1024
     );
+    // Start the producers together, after every shell has reached the barrier.
+    let gate = s.dir.join("go");
+    for n in 1..=19 {
+        a.prefix("n");
+        a.keys(&format!("echo READY-$(({n}+100)); while ! test -f '{}'; do sleep .05; done; for i in {{1..100}}; do seq -f 'Compiling module %.0f [optimized] src/lib.rs' 1 50; sleep .025; done; echo DONE-$(({n}+100))\r",gate.display()));
+        a.wait_for(&format!("READY-{}", n + 100));
+    }
+    a.prefix("n");
+    a.keys("cat\r");
+    a.settle();
+    let start = Instant::now();
+    std::fs::write(&gate, "").unwrap();
+    let mut loaded = Vec::new();
+    for i in 0..100 {
+        if i % 10 == 0 {
+            let (cols, rows) = if i % 20 == 0 { (200, 60) } else { (120, 40) };
+            a.send(ClientMsg::Resize { cols, rows });
+        }
+        let marker = format!("ECHO-{i:03}");
+        let t = Instant::now();
+        a.keys(&format!("{marker}\r"));
+        a.wait_for(&marker);
+        loaded.push(t.elapsed());
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    loaded.sort();
+    eprintln!(
+        "19 log producers + echo pane, repeated resize: p95 {:?}, slowest {:?}",
+        loaded[95], loaded[99]
+    );
+    for n in 1..=19 {
+        a.prefix("n");
+        a.wait_for(&format!("DONE-{}", n + 100));
+    }
+    eprintln!(
+        "Concurrent logs: {:.0} lines/s including pacing and verification",
+        95000.0 / start.elapsed().as_secs_f64()
+    );
+    if std::env::var_os("MUSTER_ENFORCE_NFR").is_some() {
+        assert!(cold_time < Duration::from_millis(100) && warm[19] < Duration::from_millis(100));
+        assert!(lat[285] < Duration::from_millis(10));
+        assert!(
+            loaded[95] < Duration::from_millis(10),
+            "loaded p95 {:?}",
+            loaded[95]
+        );
+        assert!(used < 1.0);
+        assert!(rss < 300_000_000);
+    }
 }
 
 #[test]
