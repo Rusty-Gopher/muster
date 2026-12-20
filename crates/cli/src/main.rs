@@ -171,7 +171,7 @@ fn list(session: &str) -> Result<String, String> {
     let mut s =
         UnixStream::connect(sock(session)?).map_err(|_| "no server is running".to_string())?;
     s.write_all(&ClientMsg::List.encode())
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| no_answer())?;
     match read_body(&mut s)
         .ok()
         .and_then(|b| ServerMsg::decode(&b).ok())
@@ -203,7 +203,7 @@ fn main() -> ExitCode {
         session = name;
         args.drain(..2);
     }
-    if !valid_name(session) {
+    if session.starts_with('-') || !valid_name(session) {
         eprintln!("muster: a session name is lower-case letters, digits, dash and underscore");
         return ExitCode::FAILURE;
     }
@@ -231,7 +231,13 @@ fn main() -> ExitCode {
             Err(why) => return fallback_shell(&why),
         },
         ["attach"] => attach(session, false),
-        ["open", name] => open(session, name),
+        ["setup", "claude", "-h" | "--help"] => Ok("Usage: muster setup claude\nPreview hooks and optionally install them in Claude settings.".into()),
+        [cmd @ ("ls" | "attach" | "doctor" | "kill-server" | "open" | "setup"), "-h" | "--help"] => {
+            let prefix = format!("muster {cmd} ");
+            let line = HELP.lines().find(|line| line.trim_start().starts_with(&prefix)).unwrap_or(HELP);
+            Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
+        }
+        ["open", name] if !name.starts_with('-') => open(session, name),
         ["ls"] => list(session),
         ["doctor"] => {
             let report = doctor::run(session);
