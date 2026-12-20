@@ -25,9 +25,10 @@ An agent in one tab can call another itself. Claude Code can run
 `codex exec "review this change"` and read the answer, and you watch both in
 muster.
 
-What muster will not do is let one tab read or type into another. That wall
-is on purpose: an agent that gets confused, or tricked by something it read,
-cannot take over your other sessions.
+Muster exposes no API for one pane to read or type into another. The server
+rejects connections from its descendants. Programs running under the same
+user ID still share your account permissions. Use separate OS accounts or a
+sandbox for agents that need isolation.
 
 ## Start
 
@@ -65,7 +66,7 @@ layout fits a narrow screen by itself. Steps are in
 - **No internet.** muster never connects anywhere: no update checks, no
   telemetry. The only network traffic is what you run yourself, like `ssh`
   and `git`.
-- **Tabs are walled off** from each other.
+- **No cross-pane control API.** Tabs share your operating system account.
 - **Output is cleaned.** What a program prints is redrawn by muster, never
   passed straight to your terminal.
 - **Small and memory-safe.** Rust with no `unsafe` code and few dependencies.
