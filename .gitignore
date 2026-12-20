@@ -1,2 +1,5 @@
 target/
 /reference/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/
