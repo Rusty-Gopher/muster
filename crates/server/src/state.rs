@@ -1927,6 +1927,39 @@ mod tests {
         (s, rx)
     }
 
+    #[test]
+    fn nfr_06_hidden_tabs_share_history_until_closed() {
+        let (mut s, _rx) = state(b"");
+        s.size = (120, 24);
+        s.sidebar = false;
+        for id in 2..=20 {
+            s.workspaces[0].tabs.push(Tab::new(pane(id, b"").0));
+        }
+        s.apply_config(Config {
+            scrollback_mib: 1,
+            scrollback: 100_000,
+            sidebar: false,
+            ..Config::default()
+        });
+        let lines = b"line\r\n".repeat(500);
+        for tab in &mut s.workspaces[0].tabs {
+            let term = &mut tab.panes[0].term;
+            term.feed(&lines);
+            assert_eq!(term.history(), (1 << 20) / 20 / (120 * 32 + 64));
+        }
+        for id in 2..=20 {
+            s.remove_pane(id);
+        }
+        let term = &mut s.focused_mut().unwrap().term;
+        term.feed(&lines);
+        assert_eq!(term.history(), (1 << 20) / (120 * 32 + 64));
+        s.apply_config(Config {
+            scrollback: 5,
+            ..Config::default()
+        });
+        assert_eq!(s.focused().unwrap().term.history(), 5);
+    }
+
     fn click(s: &mut State, button: u16, x: u16, y: u16) {
         s.on_tokens(
             vec![Token::Mouse(Mouse {
