@@ -68,11 +68,14 @@ with tempfile.TemporaryDirectory() as tmp:
     if digest(first) != digest(second) or components != other:
         raise SystemExit("Rebuild mismatch")
     shutil.copy(first, out / "muster")
+    shutil.copyfile("dist/Apache-2.0.txt", out / "LICENSE")
+    for asset in ("muster.1", "muster.bash"):
+        shutil.copyfile(Path("dist") / asset, out / asset)
     write(out / "sbom.cdx.json", dict(bomFormat="CycloneDX", specVersion="1.5",
                                       version=1, components=components))
     write(out / "provenance.json", dict(
         commit=run("git", "rev-parse", "HEAD"),
-        dirty=bool(run("git", "status", "--porcelain", "--", "crates", "Cargo.*", "rust-toolchain.toml")),
+        dirty=bool(run("git", "status", "--porcelain", "--", "crates", "Cargo.*", "rust-toolchain.toml", "dist", "LICENSE")),
         sources={str(p.relative_to(roots[0])): digest(p) for p in roots[0].rglob("*")
                  if p.is_file() and p.relative_to(roots[0]).parts[0] != "target"},
         rustc=run("rustc", "-vV"), cargo=run("cargo", "-V"), command=command,
