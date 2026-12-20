@@ -140,6 +140,8 @@ pub fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
 
 /// Runs in the pane process: takes the terminal, then becomes the login shell or the given program.
 pub fn pane_helper(shell: Option<&str>, program: &[&str]) -> io::Error {
+    // Keep only the terminal when the pane becomes a shell or command.
+    close_fds::set_fds_cloexec(3, &[]);
     if let Err(e) = rustix::process::setsid() {
         return e.into();
     }

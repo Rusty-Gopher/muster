@@ -66,6 +66,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "close_fds"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc416f33de9d59e79e57560f450d21ff8393adcf1cdfc3e6d8fb93d5f88a2ed"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -167,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "muster"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "muster-client",
  "muster-proto",
@@ -177,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "muster-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "muster-proto",
  "rustix",
@@ -185,12 +195,13 @@ dependencies = [
 
 [[package]]
 name = "muster-proto"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "muster-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "close_fds",
  "muster-proto",
  "muster-term",
  "rustix",
@@ -199,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "muster-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "muster-proto",

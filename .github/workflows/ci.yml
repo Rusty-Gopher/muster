@@ -16,7 +16,8 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - name: Test with an inherited file descriptor
+        run: cargo test --workspace --locked 8</dev/null
       - run: cargo install --locked cargo-deny cargo-audit
       - run: cargo deny check
       - run: cargo audit

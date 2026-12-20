@@ -47,6 +47,8 @@ def build(root):
                 files = {f.name.lower(): f for f in folder.iterdir() if f.is_file()}
                 # Prefer MIT when the dependency offers a choice.
                 license_file = "license-mit" if "MIT" in package["license"] else "license-apache"
+                if name == "close_fds" and package["license"] == "MIT":
+                    license_file = "license"
                 if license_file not in files:
                     raise SystemExit(f"Review license for {name} {version}")
                 notices.append(f"{name} {version}\n{files[license_file].read_text()}")
