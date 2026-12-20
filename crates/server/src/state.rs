@@ -337,7 +337,6 @@ pub enum Effect {
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Noted {
-    pub copy: Option<String>,
     pub bell: bool,
     pub redraw: bool,
 }
@@ -350,6 +349,7 @@ pub struct State {
     pub ui: Ui,
     pub sidebar: bool,
     pub message: Option<String>,
+    pending_clip: Option<(u64, Instant, String)>,
     pub size: (u16, u16),
     pub config: Config,
     pub awaiting_key: bool,
@@ -372,6 +372,7 @@ impl State {
             ui: Ui::Normal,
             sidebar: config.sidebar,
             message: None,
+            pending_clip: None,
             size: (80, 24),
             config,
             awaiting_key: false,
@@ -458,6 +459,7 @@ impl State {
 
     pub fn apply_config(&mut self, config: Config) {
         self.sidebar = config.sidebar;
+        self.cancel_clipboard();
         self.config = config;
         self.relayout();
     }
@@ -601,17 +603,37 @@ impl State {
                 self.message = Some(format!("waiting for you: {name}"));
             }
         }
-        out.copy = notes.copy.filter(|_| allow);
-        // Said every time, so a program cannot replace the clipboard unseen.
-        if let Some(text) = &out.copy {
+        if let Some(text) = notes
+            .copy
+            .filter(|_| allow && self.focused().is_some_and(|p| p.id == id))
+            && let Some((key, _)) = self
+                .config
+                .keys
+                .iter()
+                .find(|(_, a)| *a == Action::AcceptClipboard)
+        {
             self.message = Some(format!(
-                "a program in {} set the clipboard ({} characters)",
-                label.unwrap_or_default(),
-                text.chars().count()
+                "clipboard request: ctrl+{} {} to copy {} characters from {} (30s)",
+                self.config.prefix,
+                keys::name(*key),
+                text.chars().count(),
+                label.unwrap_or_default()
             ));
+            self.pending_clip = Some((id, Instant::now(), text));
             out.redraw = true;
         }
         out
+    }
+
+    pub(crate) fn cancel_clipboard(&mut self) {
+        if self.pending_clip.take().is_some()
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("clipboard request:"))
+        {
+            self.message = None;
+        }
     }
 
     /// Clears the "printed recently" marks that have gone quiet. True when something changed.
@@ -621,7 +643,12 @@ impl State {
             .tab()
             .map(|t| t.panes.iter().map(|p| p.id).collect())
             .unwrap_or_default();
-        let mut changed = false;
+        let mut changed = self.pending_clip.as_ref().is_some_and(|(id, when, _)| {
+            when.elapsed().as_secs() >= 30 || self.focused().is_none_or(|p| p.id != *id)
+        });
+        if changed {
+            self.cancel_clipboard();
+        }
         for p in self
             .workspaces
             .iter_mut()
@@ -925,6 +952,7 @@ impl State {
             }
         }
         if self.focused().map(|p| p.id) != before {
+            self.cancel_clipboard();
             self.resize_visible();
         }
         fx
@@ -1465,6 +1493,15 @@ impl State {
                     }
                 }
             }
+            Action::AcceptClipboard => {
+                if let Some((_, _, text)) = self.pending_clip.take().filter(|(id, when, _)| {
+                    when.elapsed().as_secs() < 30 && self.focused().is_some_and(|p| p.id == *id)
+                }) {
+                    fx.push(Effect::Copy(text));
+                } else {
+                    self.message = Some("no clipboard request for this pane".into());
+                }
+            }
             Action::CopyMode => {
                 if let Some(p) = self.focused() {
                     self.copy = Copy::start(&p.term);
@@ -1925,6 +1962,26 @@ mod tests {
             active: 0,
         });
         (s, rx)
+    }
+
+    #[test]
+    fn sr_08_clipboard_requests_require_opt_in_and_expire() {
+        let (mut s, _rx) = state(b"");
+        let request = || Notes {
+            copy: Some("hello".into()),
+            ..Notes::default()
+        };
+        s.note(1, request());
+        assert!(s.pending_clip.is_none());
+        s.config.osc52_write = true;
+        s.note(1, request());
+        assert!(s.message.as_deref().unwrap().contains("ctrl+b Y"));
+        s.pending_clip.as_mut().unwrap().1 -= Duration::from_secs(31);
+        assert!(s.settle_activity());
+        assert!(s.pending_clip.is_none() && s.message.is_none());
+        s.note(1, request());
+        s.apply_config(Config::default());
+        assert!(s.pending_clip.is_none());
     }
 
     #[test]

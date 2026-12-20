@@ -134,7 +134,7 @@ pub fn run(session: &str) -> Report {
         None => r.warn("clipboard: no helper found; install wl-clipboard or xclip, or set clipboard in the config".into()),
     }
     r.info(format!(
-        "clipboard: local programs may set it: {}; they can never read it",
+        "clipboard: local programs may request a copy: {}. OSC 52 reads are denied. Manual ssh counts as local. Confirm with accept_clipboard within 30 seconds.",
         if config.osc52_write {
             "yes (osc52_write = true)"
         } else {
@@ -144,11 +144,11 @@ pub fn run(session: &str) -> Report {
     let allowed: Vec<&str> = config
         .hosts
         .iter()
-        .filter(|(_, s)| s.clipboard)
+        .filter(|(_, s)| config.osc52_write && s.clipboard)
         .map(|(n, _)| n.as_str())
         .collect();
     r.info(format!(
-        "clipboard: SSH hosts that may set it: {}",
+        "clipboard: SSH hosts that may request a copy: {}",
         if allowed.is_empty() {
             "none".to_string()
         } else {

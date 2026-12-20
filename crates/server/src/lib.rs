@@ -601,14 +601,10 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             if noted.redraw || noted.bell || g.state.visible(id) {
                 g.dirty = true;
             }
-            let copy = noted.copy;
             drop(g);
             sh.wake.notify_all();
             if !reply.is_empty() {
                 let _ = replies.try_send(reply);
-            }
-            if let Some(text) = copy {
-                send_to_clipboard(&sh, text);
             }
             // A pane that floods output must not keep the lock from keys, drawing or other panes.
             if sh.waiting.load(Ordering::SeqCst) > 0 || sh.render_waiting.load(Ordering::Relaxed) {
@@ -686,6 +682,7 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     };
     st.env = hello.env.clone();
     st.awaiting_key = false;
+    st.cancel_clipboard();
     st.end_drag();
     let saved = saved.filter(|_| st.workspaces.is_empty());
     for (name, tabs) in saved.unwrap_or_default() {
@@ -926,6 +923,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     let mut g = sh.lock();
     if g.generation == my_gen {
         g.client = None;
+        g.state.cancel_clipboard();
         g.generation += 1;
     }
     drop(g);

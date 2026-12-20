@@ -62,6 +62,16 @@ detaches,
 .B ctrl+b ctrl+b
 sends a real ctrl+b.
 Shift with Page Up, Page Down, Home or End scrolls without the prefix.
+.SH CLIPBOARD
+Programs cannot read the clipboard through OSC 52.
+To allow copy requests, set
+.B osc52_write = true
+in config.toml. Managed SSH hosts also need
+.B clipboard = true
+in their host section. SSH started from a shell counts as local.
+Confirm in the focused pane with
+.B ctrl+b Y
+within 30 seconds. Regular selection and copy mode work independently.
 .SH FILES
 .TP
 .I ~/.config/muster/config.toml

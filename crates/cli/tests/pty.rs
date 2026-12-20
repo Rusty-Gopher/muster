@@ -921,11 +921,13 @@ fn fr_06_fr_07_search_scrollback_and_copy_to_the_clipboard() {
 #[test]
 fn sr_08_pane_clipboard_write_follows_the_config_and_read_is_denied() {
     let d = dir("sr08");
-    let s = server_with("sr08", &clip_config(&d, ""));
+    let s = server_with("sr08", &clip_config(&d, "osc52_write = true\n"));
     let mut a = attach(&s, hello(100, 12));
     a.keys("printf '\\033]52;c;?\\007'; printf '\\033]52;c;ZnJvbS1wYW5l\\007'\r");
+    a.wait_bar("clipboard request");
+    assert!(!d.join("clip").exists());
+    a.prefix("Y");
     assert_eq!(wait_file(&d.join("clip")), "from-pane");
-    a.wait_bar("set the clipboard (9 characters)");
     assert_eq!(a.value("echo still-here"), "still-here");
 
     let d2 = dir("sr08off");
@@ -934,7 +936,7 @@ fn sr_08_pane_clipboard_write_follows_the_config_and_read_is_denied() {
     b.keys("printf '\\033]52;c;ZnJvbS1wYW5l\\007'; echo fin$((1+1))\r");
     b.wait_for("fin2");
     std::thread::sleep(Duration::from_millis(400));
-    assert!(!d2.join("clip").exists() && !b.text().contains("set the clipboard"));
+    assert!(!d2.join("clip").exists() && !b.text().contains("clipboard request"));
     std::fs::remove_dir_all(&d).unwrap();
     std::fs::remove_dir_all(&d2).unwrap();
 }
@@ -1252,7 +1254,7 @@ fn fr_17_fr_18_fr_19_host_picker_disconnect_reconnect_and_production_mark() {
 #[test]
 fn sr_08_clipboard_writes_from_an_ssh_pane_are_off_unless_the_host_allows_them() {
     let osc = "printf '\\033]52;c;cmVtb3Rl\\007'; echo fin$((1+1))\r";
-    let s = ssh_server("sr08ssh", "");
+    let s = ssh_server("sr08ssh", "osc52_write = true\n");
     let mut a = attach(&s, hello(100, 30));
     a.prefix("s");
     a.wait_for("ssh to:");
@@ -1261,15 +1263,22 @@ fn sr_08_clipboard_writes_from_an_ssh_pane_are_off_unless_the_host_allows_them()
     a.keys(osc);
     a.wait_for("fin2");
     std::thread::sleep(Duration::from_millis(400));
+    a.prefix("Y");
+    a.wait_bar("no clipboard request");
     assert!(!s.dir.join("clip").exists());
 
-    let s2 = ssh_server("sr08ok", "[hosts.web1]\nclipboard = true\n");
+    let s2 = ssh_server(
+        "sr08ok",
+        "osc52_write = true\n[hosts.web1]\nclipboard = true\n",
+    );
     let mut b = attach(&s2, hello(100, 30));
     b.prefix("s");
     b.wait_for("ssh to:");
     b.keys("web\r");
     b.wait_for("FAKE-SSH");
     b.keys(osc);
+    b.wait_bar("clipboard request");
+    b.prefix("Y");
     assert_eq!(wait_file(&s2.dir.join("clip")), "remote");
 }
 
@@ -1758,8 +1767,8 @@ fn sr_27_doctor_reports_modes_config_clipboard_and_ssh_warnings() {
         "mode 0600",
         "server for session default is running",
         "is yours and reads without errors",
-        "local programs may set it: no",
-        "SSH hosts that may set it: web1",
+        "local programs may request a copy: no",
+        "SSH hosts that may request a copy: none",
         "fake-ssh -- <host>",
         "warn  ssh: agent forwarding is on for Host *",
         "not a sandbox",

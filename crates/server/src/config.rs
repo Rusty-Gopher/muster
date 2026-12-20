@@ -31,6 +31,7 @@ pub enum Action {
     MoveTabRight,
     ToggleSidebar,
     CopyMode,
+    AcceptClipboard,
     Help,
     WorkspacePicker,
     NewWorkspace,
@@ -61,6 +62,12 @@ pub enum Action {
 
 /// Action, config name, default key, help text.
 pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
+    (
+        Action::AcceptClipboard,
+        "accept_clipboard",
+        "Y",
+        "accept clipboard request",
+    ),
     (Action::Help, "help", "?", "show this help"),
     (Action::Detach, "detach", "q", "detach; panes keep running"),
     (Action::NewTab, "new_tab", "c", "new tab"),
@@ -245,7 +252,7 @@ impl Default for Config {
             mouse: true,
             scrollback: 4_000,
             scrollback_mib: 192,
-            osc52_write: true,
+            osc52_write: false,
             sidebar: true,
             sidebar_width: 24,
             keys: ACTIONS
