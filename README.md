@@ -5,10 +5,21 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ![Switching tabs, splitting panes and reconnecting to a sample session](assets/demo.gif)
 
-## Run
+## Install
 
-[Download the Linux x86_64 release](https://github.com/Rusty-Gopher/muster/releases)
-or install from the repository with `cargo install --locked --path crates/cli`.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.1.1/muster_0.1.1-1_amd64.deb) to Downloads, then run
+
+```sh
+sudo apt install "$HOME/Downloads/muster_0.1.1-1_amd64.deb"
+```
+
+**Linux with Rust 1.97+**
+
+```sh
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.1.1 muster
+```
+
+[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.1.1)
 
 Run `muster`. Press `Ctrl+B ?` for shortcuts or `Ctrl+B q` to detach.
 
