@@ -21,7 +21,10 @@ cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.1.1
 
 [Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.1.1)
 
-Run `muster`. Press `Ctrl+B ?` for shortcuts or `Ctrl+B q` to detach.
+## Start Muster
+
+Open a terminal, type `muster`, and press **Enter**.
+Press `Ctrl+B ?` for shortcuts or `Ctrl+B q` to detach.
 
 ## Safe by design
 
