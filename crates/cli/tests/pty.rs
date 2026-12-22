@@ -2136,3 +2136,43 @@ fn ns_14_ascii_status() {
     a.keys("printf '\\033]7717;state=done\\007'\r");
     a.wait_bar("+ 1");
 }
+
+#[test]
+fn ns_15_select_older_row_in_workspace() {
+    let s = server("ns15");
+    let mut a = attach(&s, hello(100, 18));
+    a.keys("printf 'mat''ch-%s\\n' older newer\r");
+    a.wait_for("match-newer");
+    a.prefix("g");
+    a.keys("/match-\x17");
+    a.wait_for("matches (2)");
+    a.keys("n\r");
+    a.wait_bar("copy:");
+    a.wait_for("match-older");
+}
+
+#[test]
+#[ignore]
+fn ns_15_twenty_histories() {
+    let s = server("ns15load");
+    let mut a = attach(&s, hello(120, 40));
+    for n in 1..=20 {
+        if n > 1 {
+            a.prefix("c");
+        }
+        a.keys(&format!("seq 12000 && echo FILLED-$(({n}+100))\r"));
+        a.wait_for(&format!("FILLED-{}", n + 100));
+    }
+    a.prefix("g");
+    a.keys("/absent-text\r");
+    let t = Instant::now();
+    a.keys("\x03");
+    a.keys("echo ready-$((2+2))\r");
+    a.wait_for("ready-4");
+    eprintln!("cancel to shell output {:?}", t.elapsed());
+    a.prefix("g");
+    let t = Instant::now();
+    a.keys("/absent-text\r");
+    a.wait_for("matches (0)");
+    eprintln!("20 full histories {:?}", t.elapsed());
+}

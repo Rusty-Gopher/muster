@@ -414,6 +414,30 @@ pub fn compose(s: &State) -> Screen {
                     }
                 }
                 let y = (s.copy.line + offset).clamp(0, r.h as i32 - 1) as usize;
+                // Mark only a still-matching range, without revealing hidden cells.
+                if s.copy.anchor.is_none()
+                    && !s.copy.query.is_empty()
+                    && let Some(row) = lines.get_mut(ry + y)
+                {
+                    let start = rx + s.copy.col;
+                    if let Some(cells) = row.get_mut(start..rx + r.w as usize) {
+                        let mut chars = s.copy.query.chars().peekable();
+                        for (i, cell) in cells.iter().enumerate() {
+                            if cell.ch == '\0' {
+                                continue;
+                            }
+                            if chars.next() != Some(cell.ch) {
+                                break;
+                            }
+                            if chars.peek().is_none() {
+                                for c in &mut cells[..=i] {
+                                    c.attrs |= attr::UNDERLINE;
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
                 screen.cursor = (
                     (rx + s.copy.col).min(w - 1) as u16,
                     (ry + y).min(h - 1) as u16,
@@ -691,7 +715,12 @@ pub fn compose(s: &State) -> Screen {
                 body.push(("No matching agent status".into(), false));
             }
             if rows >= 5 {
-                body.push(("Up/Down select   Enter open   Esc close".into(), false));
+                let hint = if filter.starts_with('/') {
+                    "Enter all   Ctrl+W workspace   Esc close"
+                } else {
+                    "Up/Down select   Enter open   Esc close"
+                };
+                body.push((hint.into(), false));
             }
             overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }

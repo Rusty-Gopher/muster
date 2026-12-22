@@ -11,6 +11,7 @@ use muster_proto::mode;
 use muster_term::{Notes, Palette, Pane, Status, clean_label};
 use rustix::process::{Pid, Signal};
 use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
+use std::collections::VecDeque;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -277,7 +278,7 @@ pub enum Ui {
     },
     Matches {
         query: String,
-        pending: Vec<(u64, i32)>,
+        pending: VecDeque<(u64, i32)>,
         hits: Vec<(u64, i32, usize, String)>,
         sel: usize,
     },
@@ -1060,11 +1061,14 @@ impl State {
                 mut sel,
             } => {
                 match key {
-                    Key::Up => sel = sel.saturating_sub(1),
-                    Key::Down => sel = (sel + 1).min(hits.len().saturating_sub(1)),
+                    Key::Up | Key::Char('N') => sel = sel.saturating_sub(1),
+                    Key::Down | Key::Char('n') => sel = (sel + 1).min(hits.len().saturating_sub(1)),
                     Key::Enter => {
                         if let Some(&(id, line, col, _)) = hits.get(sel)
                             && let Some((wi, ti)) = self.locate(id)
+                            && self.workspaces[wi].tabs[ti].pane(id).is_some_and(|p| {
+                                Self::match_col(&p.term, line, &query) == Some(col)
+                            })
                         {
                             self.go(wi, ti, id);
                             if let Some(p) = self.focused_mut()
@@ -1098,16 +1102,17 @@ impl State {
                 mut filter,
                 mut sel,
             } => {
-                if key == Key::Enter
+                if matches!(key, Key::Enter | Key::Ctrl('w'))
                     && let Some(q) = filter.strip_prefix('/').filter(|q| !q.is_empty())
                 {
                     let pending = self
                         .workspaces
                         .iter()
-                        .flat_map(|w| &w.tabs)
+                        .enumerate()
+                        .filter(|(i, _)| key == Key::Enter || *i == self.ws)
+                        .flat_map(|(_, w)| &w.tabs)
                         .flat_map(|t| &t.panes)
                         .map(|p| (p.id, i32::from(p.term.size().1) - 1))
-                        .rev()
                         .collect();
                     self.ui = Ui::Matches {
                         query: q.into(),
@@ -1555,8 +1560,12 @@ impl State {
             return false;
         };
         let start = Instant::now();
+        // Rotate after a hit or a short slice so one noisy pane cannot fill the list.
         for _ in 0..256 {
-            let Some((id, mut line)) = pending.pop() else {
+            if start.elapsed() >= Duration::from_micros(450) {
+                break;
+            }
+            let Some((id, mut line)) = pending.pop_front() else {
                 break;
             };
             let Some((w, t, p)) = self
@@ -1567,25 +1576,31 @@ impl State {
                 continue;
             };
             let bottom = -(p.term.history() as i32);
-            while line >= bottom {
-                if let Some(col) = Self::match_col(&p.term, line, query) {
+            for _ in 0..32 {
+                if line < bottom {
+                    break;
+                }
+                let row = line;
+                line -= 1;
+                if let Some(col) = Self::match_col(&p.term, row, query) {
                     hits.push((
                         id,
-                        line,
+                        row,
                         col,
-                        format!("{} / {} / pane {id} · line {line}", w.name, t.label()),
+                        format!("pane {id} · line {row} / {} / {}", w.name, t.label()),
                     ));
                     break;
                 }
-                line -= 1;
                 if start.elapsed() >= Duration::from_micros(450) {
-                    pending.push((id, line));
-                    return true;
+                    break;
                 }
             }
             if hits.len() >= 100 {
                 pending.clear();
                 break;
+            }
+            if line >= bottom {
+                pending.push_back((id, line));
             }
         }
         !pending.is_empty()
@@ -2401,6 +2416,34 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn ns_15_scoped_and_fair_search() {
+        let (mut s, _) = state(&b"hit\r\n".repeat(120));
+        let (p, _rx) = pane(2, b"hit");
+        s.workspaces.push(Workspace {
+            name: "other".into(),
+            tabs: vec![Tab::new(p)],
+            active: 0,
+        });
+        for key in [Key::Enter, Key::Ctrl('w')] {
+            s.ui = Ui::Goto {
+                filter: "/hit".into(),
+                sel: 0,
+            };
+            s.key(key, &mut no_spawn, &mut vec![]);
+            while s.search_step() {}
+            let Ui::Matches { hits, pending, .. } = &s.ui else {
+                panic!()
+            };
+            assert_eq!(hits.len(), 100);
+            assert!(pending.is_empty());
+            assert_eq!(hits.iter().any(|h| h.0 == 2), key == Key::Enter);
+        }
+        s.focused_mut().unwrap().term.feed(b"\x1b[2J\x1b[3J");
+        s.key(Key::Enter, &mut no_spawn, &mut vec![]);
+        assert_eq!(s.message.as_deref(), Some("match unavailable"));
+    }
+
     #[test]
     fn ns_02_agent_filter() {
         let (mut s, _) = state(b"");
