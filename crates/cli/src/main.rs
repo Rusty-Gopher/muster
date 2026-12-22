@@ -21,6 +21,7 @@ Usage:
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
   muster git          show branch and changed entry count
+  muster review [--staged]   show local tracked changes
   muster worktree list | open PATH   list roots or start a shell in one
   muster worktree new BRANCH PATH   create a new branch and worktree
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
@@ -244,6 +245,8 @@ fn main() -> ExitCode {
         }
         ["open", name] if !name.starts_with('-') => open(session, name),
         ["git"] => project::status(),
+        ["review"] => project::review(false),
+        ["review", "--staged"] => project::review(true),
         ["worktree", "list"] => project::worktrees(None),
         ["worktree", "new", branch, path] => project::create(branch,path),
         ["worktree", "open", path] => project::worktrees(Some(path)),

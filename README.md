@@ -74,3 +74,8 @@ Exit that shell to return. Worktrees share your account and Git repository.
 `muster worktree new feature/search ../search` creates a fresh branch at
 HEAD in a new directory. Uncommitted changes stay in the original worktree.
 Use only with trusted repositories. Muster never merges or removes worktrees.
+
+Run `muster review` inside the worktree to inspect unstaged tracked changes,
+or `muster review --staged` for the index. Pipe to `less` for navigation.
+Both views disable external diffs and text conversion and refuse more than
+512 KiB of output. Binary files are summarized. Untracked files are omitted.

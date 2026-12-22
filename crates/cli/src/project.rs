@@ -157,3 +157,31 @@ fn ns_07_refuse_existing_paths_and_options() {
     assert!(create("main", ".").is_err());
     assert!(create("--force", "missing").is_err());
 }
+
+pub fn review(staged: bool) -> Result<String, String> {
+    let mut args = vec![
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--ignore-submodules=all",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    args.push("--");
+    let diff = git(&args)?;
+    Ok(if diff.is_empty() {
+        "No tracked changes in this view.".into()
+    } else {
+        display(&diff)
+    })
+}
+
+#[test]
+fn ns_08_diff_drops_escape_sequences() {
+    assert_eq!(
+        display("+\x1b]52;c;evil\x07\n-\r\u{9b}test"),
+        "+]52;c;evil\n-test"
+    );
+}
