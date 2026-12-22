@@ -1645,6 +1645,9 @@ fn tr_18_sr_11_ctrl_click_shows_the_whole_link_and_opens_it_only_on_yes() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+// The server only includes the fault injector with debug assertions.
+// The server's TR-13 unit test exercises the panic guard in both profiles.
+#[cfg(debug_assertions)]
 #[test]
 fn tr_13_an_injected_parser_fault_closes_one_pane_and_the_others_continue() {
     let s = server("tr13");
