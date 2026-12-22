@@ -2072,3 +2072,24 @@ fn sr_04_a_replaced_client_cannot_resize_the_session() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(b.value("stty size"), "19 90");
 }
+
+#[test]
+fn ns_05_search_hidden_history_and_cancel() {
+    let s = server("ns05");
+    let mut a = attach(&s, hello(100, 18));
+    a.keys("seq -f 'cross-pane-%g here' 1 8000\r");
+    a.wait_for("cross-pane-8000");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.prefix("g");
+    a.keys("/absent-text\r");
+    a.keys("\x1b");
+    a.settle();
+    assert_eq!(a.value("echo still-here"), "still-here");
+    a.prefix("g");
+    a.keys("/cross-pane-5042 here\r");
+    a.wait_for("matches (1)");
+    a.keys("\r");
+    a.wait_bar("copy:");
+    a.wait_for("cross-pane-5042 here");
+}
