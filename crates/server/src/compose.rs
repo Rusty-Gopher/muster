@@ -590,6 +590,35 @@ pub fn compose(s: &State) -> Screen {
             body.push(("y opens it, any other key cancels".into(), false));
             overlay(&mut lines, x0, cols, rows, "open this link?", &body, s);
         }
+        Ui::Matches {
+            query,
+            pending,
+            hits,
+            sel,
+        } => {
+            let count = rows.saturating_sub(4).max(1);
+            let body: Vec<_> = hits
+                .iter()
+                .enumerate()
+                .skip(sel.saturating_sub(count - 1))
+                .take(count)
+                .map(|(i, h)| (h.3.clone(), i == *sel))
+                .collect();
+            let phase = if pending.is_empty() {
+                "matches"
+            } else {
+                "searching"
+            };
+            overlay(
+                &mut lines,
+                x0,
+                cols,
+                rows,
+                &format!("{phase} ({}) /{query}", hits.len()),
+                &body,
+                s,
+            );
+        }
         Ui::Goto { filter, sel } => {
             let body: Vec<(String, bool)> = s
                 .goto_entries(filter)

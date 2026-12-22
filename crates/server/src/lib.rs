@@ -825,9 +825,12 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
     });
     let mut parser = Input::new(sh.lock().state.config.prefix_byte());
     let mut scroll_at: Option<Instant> = None;
+    let mut searching = false;
     'client: loop {
         let wait = if parser.has_pending() {
             Some(KEY_PAUSE)
+        } else if searching {
+            Some(Duration::ZERO)
         } else {
             scroll_at.map(|t| t.saturating_duration_since(Instant::now()))
         };
@@ -872,6 +875,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                 .state
                 .on_tokens(tokens, &mut |st, cwd| spawn_pane(sh, st, cwd));
             let now = Instant::now();
+            searching = g.state.search_step();
             if scroll_at.is_some_and(|t| t <= now) {
                 g.state.edge_scroll();
                 scroll_at = None;

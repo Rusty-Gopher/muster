@@ -272,6 +272,12 @@ pub enum Ui {
         filter: String,
         sel: usize,
     },
+    Matches {
+        query: String,
+        pending: Vec<(u64, i32)>,
+        hits: Vec<(u64, i32, usize, String)>,
+        sel: usize,
+    },
     Goto {
         filter: String,
         sel: usize,
@@ -1012,10 +1018,70 @@ impl State {
                     fx.push(Effect::OpenLink(url));
                 }
             }
+            Ui::Matches {
+                query,
+                pending,
+                hits,
+                mut sel,
+            } => {
+                match key {
+                    Key::Up => sel = sel.saturating_sub(1),
+                    Key::Down => sel = (sel + 1).min(hits.len().saturating_sub(1)),
+                    Key::Enter => {
+                        if let Some(&(id, line, col, _)) = hits.get(sel)
+                            && let Some((wi, ti)) = self.locate(id)
+                        {
+                            self.go(wi, ti, id);
+                            if let Some(p) = self.focused_mut()
+                                && Self::match_col(&p.term, line, &query) == Some(col)
+                            {
+                                let c = Copy {
+                                    line,
+                                    col,
+                                    query,
+                                    anchor: None,
+                                };
+                                c.reveal(&mut p.term);
+                                self.copy = c;
+                                self.ui = Ui::Copy;
+                                return;
+                            }
+                        }
+                        self.message = Some("match unavailable".into());
+                        return;
+                    }
+                    _ => return,
+                }
+                self.ui = Ui::Matches {
+                    query,
+                    pending,
+                    hits,
+                    sel,
+                };
+            }
             Ui::Goto {
                 mut filter,
                 mut sel,
             } => {
+                if key == Key::Enter
+                    && let Some(q) = filter.strip_prefix('/').filter(|q| !q.is_empty())
+                {
+                    let pending = self
+                        .workspaces
+                        .iter()
+                        .flat_map(|w| &w.tabs)
+                        .flat_map(|t| &t.panes)
+                        .map(|p| (p.id, i32::from(p.term.size().1) - 1))
+                        .rev()
+                        .collect();
+                    self.ui = Ui::Matches {
+                        query: q.into(),
+                        pending,
+                        hits: vec![],
+                        sel: 0,
+                    };
+                    return;
+                }
                 let shown = self.goto_entries(&filter);
                 match key {
                     Key::Esc | Key::Ctrl('c') => return,
@@ -1395,6 +1461,65 @@ impl State {
         self.relayout();
     }
 
+    fn match_col(p: &Pane, line: i32, q: &str) -> Option<usize> {
+        let row = p.line_text(line);
+        let text: String = row.iter().filter(|&&c| c != '\0').collect();
+        let offset = text.find(q)?;
+        row.iter()
+            .enumerate()
+            .filter(|(_, c)| **c != '\0')
+            .nth(text[..offset].chars().count())
+            .map(|(i, _)| i)
+    }
+
+    // One bounded batch per client iteration. Esc discards the entire search.
+    pub fn search_step(&mut self) -> bool {
+        let Ui::Matches {
+            query,
+            pending,
+            hits,
+            ..
+        } = &mut self.ui
+        else {
+            return false;
+        };
+        let start = Instant::now();
+        for _ in 0..256 {
+            let Some((id, mut line)) = pending.pop() else {
+                break;
+            };
+            let Some((w, t, p)) = self
+                .workspaces
+                .iter()
+                .find_map(|w| w.tabs.iter().find_map(|t| t.pane(id).map(|p| (w, t, p))))
+            else {
+                continue;
+            };
+            let bottom = -(p.term.history() as i32);
+            while line >= bottom {
+                if let Some(col) = Self::match_col(&p.term, line, query) {
+                    hits.push((
+                        id,
+                        line,
+                        col,
+                        format!("{} / {} / pane {id} · line {line}", w.name, t.label()),
+                    ));
+                    break;
+                }
+                line -= 1;
+                if start.elapsed() >= Duration::from_micros(450) {
+                    pending.push((id, line));
+                    return true;
+                }
+            }
+            if hits.len() >= 100 {
+                pending.clear();
+                break;
+            }
+        }
+        !pending.is_empty()
+    }
+
     fn jump_blocked(&mut self) {
         let here = (
             self.ws,
@@ -1688,6 +1813,7 @@ impl State {
                 | Ui::Help
                 | Ui::Picker(_)
                 | Ui::Hosts { .. }
+                | Ui::Matches { .. }
                 | Ui::Goto { .. }
                 | Ui::OpenLink(_) => self.ui = Ui::Normal,
                 _ => {}
@@ -2143,6 +2269,23 @@ mod tests {
         assert!(!child.wait().unwrap().success());
     }
 
+    #[test]
+    fn ns_05_search_and_jump() {
+        let (mut s, _) = state(b"hello world");
+        s.ui = Ui::Goto {
+            filter: "/world".into(),
+            sel: 0,
+        };
+        s.key(Key::Enter, &mut no_spawn, &mut vec![]);
+        while s.search_step() {}
+        s.key(Key::Enter, &mut no_spawn, &mut vec![]);
+        assert_eq!(s.ui, Ui::Copy);
+        assert_eq!(s.copy.col, 6);
+        assert_eq!(
+            State::match_col(&s.focused().unwrap().term, -5000, "world"),
+            None
+        );
+    }
     #[test]
     fn ns_02_agent_filter() {
         let (mut s, _) = state(b"");

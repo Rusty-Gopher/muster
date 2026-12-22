@@ -56,3 +56,8 @@ Run `muster git` in a trusted working directory to see the branch and
 number of changed Git status entries. Untracked directories count once.
 Submodules are excluded. This runs only on demand and uses system Git
 and GNU timeout. Git can use configured content filters.
+
+For global search press `Ctrl+B g`, type `/text` and press Enter. Use arrows
+and Enter to jump into copy mode, or Esc to cancel. Results show the newest
+literal match per pane (up to 100 panes) in live memory. Matches cannot span
+wrapped rows and can expire as new output arrives.

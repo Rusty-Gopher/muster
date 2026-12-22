@@ -38,7 +38,7 @@ impl Copy {
         Some(if a <= b { (a, b) } else { (b, a) })
     }
 
-    fn reveal(&self, p: &mut Pane) {
+    pub(crate) fn reveal(&self, p: &mut Pane) {
         let rows = p.size().1 as i32;
         let offset = p.offset() as i32;
         let wanted = if self.line < -offset {
