@@ -263,7 +263,10 @@ impl Prompt {
 pub enum Ui {
     Normal,
     Prompt(Prompt, String),
-    Help,
+    Help {
+        query: Option<String>,
+        offset: usize,
+    },
     Picker(usize),
     Copy,
     Resize,
@@ -997,7 +1000,39 @@ impl State {
             return;
         }
         match std::mem::replace(&mut self.ui, Ui::Normal) {
-            Ui::Normal | Ui::Help => {}
+            Ui::Normal => {}
+            Ui::Help {
+                mut query,
+                mut offset,
+            } => {
+                match key {
+                    Key::Up => offset = offset.saturating_sub(1),
+                    Key::Down => {
+                        offset = (offset + 1)
+                            .min(self.help_lines(query.as_deref()).len().saturating_sub(1))
+                    }
+                    Key::Char('/') if query.is_none() => {
+                        query = Some(String::new());
+                        offset = 0;
+                    }
+                    Key::Backspace if query.is_some() => {
+                        if let Some(q) = &mut query {
+                            q.pop();
+                        }
+                        offset = 0;
+                    }
+                    Key::Char(c) if query.is_some() => {
+                        if let Some(q) = &mut query
+                            && q.len() < MAX_NAME
+                        {
+                            q.push(c);
+                        }
+                        offset = 0;
+                    }
+                    _ => return,
+                }
+                self.ui = Ui::Help { query, offset };
+            }
             Ui::Menu { x, y, items, sel } => {
                 let last = items.len().saturating_sub(1);
                 let sel = match key {
@@ -1605,7 +1640,12 @@ impl State {
         match action {
             Action::Detach => fx.push(Effect::Detach),
             Action::ReloadConfig => fx.push(Effect::Reload),
-            Action::Help => self.ui = Ui::Help,
+            Action::Help => {
+                self.ui = Ui::Help {
+                    query: None,
+                    offset: 0,
+                }
+            }
             Action::WorkspacePicker => self.ui = Ui::Picker(wi),
             Action::NewWorkspace => self.ui = Ui::Prompt(Prompt::NewWorkspace, String::new()),
             Action::RenameWorkspace => {
@@ -1846,7 +1886,7 @@ impl State {
             match self.ui {
                 Ui::Prompt(Prompt::Search, _) => self.ui = Ui::Copy,
                 Ui::Prompt(..)
-                | Ui::Help
+                | Ui::Help { .. }
                 | Ui::Picker(_)
                 | Ui::Hosts { .. }
                 | Ui::Matches { .. }
@@ -2102,7 +2142,7 @@ impl State {
             .collect()
     }
 
-    pub fn help_lines(&self) -> Vec<String> {
+    pub fn help_lines(&self, query: Option<&str>) -> Vec<String> {
         let prefix = format!("ctrl+{}", self.config.prefix);
         let mut lines: Vec<String> = ACTIONS
             .iter()
@@ -2121,6 +2161,9 @@ impl State {
             "{prefix} {:<10} send {prefix} to the program",
             prefix
         ));
+        if let Some(q) = query {
+            lines.retain(|l| fuzzy(q, l));
+        }
         lines
     }
 }
@@ -2339,7 +2382,7 @@ mod tests {
             sel: 0,
         };
         s.key(Key::Enter, &mut no_spawn, &mut vec![]);
-        assert_eq!(s.ui, Ui::Help);
+        assert!(matches!(s.ui, Ui::Help { .. }));
     }
     #[test]
     fn ns_05_search_and_jump() {

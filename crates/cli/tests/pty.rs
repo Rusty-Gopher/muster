@@ -2103,7 +2103,7 @@ fn ns_10_waiting_first_on_a_short_screen() {
     a.prefix("c");
     a.wait_bar(" 2 ");
     a.keys("printf '\\033]7717;state=blocked\\007'\r");
-    a.wait_bar("!");
+    a.wait_bar("!1");
     a.prefix("1");
     a.prefix("g");
     a.keys("@");
@@ -2112,4 +2112,17 @@ fn ns_10_waiting_first_on_a_short_screen() {
     a.keys("\r");
     a.settle();
     assert!(list(&s).contains("2 shell [blocked] *"));
+}
+
+#[test]
+fn ns_13_short_help_filters_without_running_actions() {
+    let s = server("ns13");
+    let mut a = attach(&s, hello(44, 7));
+    a.prefix("?");
+    a.wait_for("Keys");
+    a.keys("/close tab");
+    a.wait_for("ctrl+b X");
+    a.keys("\x1b");
+    a.settle();
+    assert_eq!(a.value("echo safe"), "safe");
 }

@@ -448,12 +448,40 @@ pub fn compose(s: &State) -> Screen {
             }
             used = item.to;
         }
+        let mut end = w;
         // Without the sidebar nothing else names the workspace.
         if let (0, Some(ws)) = (x0, s.workspaces.get(s.ws)) {
             let name = workspace_tag(&ws.name, w);
             let from = w.saturating_sub(name.chars().count() + 1);
             if from > used + 1 {
+                end = from;
                 put(bar, from, &name, t.accent, t.bar_bg, attr::BOLD);
+            }
+        }
+        let room = end.saturating_sub(used + 2);
+        if room >= 2 {
+            let waiting = s
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.tabs)
+                .flat_map(|t| &t.panes)
+                .filter(|p| !p.dead && p.status == Status::Blocked)
+                .count();
+            if waiting > 0 {
+                let mut label = format!("!{waiting}");
+                if room >= label.len() + 8 {
+                    label.push_str(" waiting");
+                }
+                if room >= label.len() {
+                    put(
+                        bar,
+                        end - label.len() - 1,
+                        &label,
+                        t.accent,
+                        t.bar_bg,
+                        attr::BOLD,
+                    );
+                }
             }
         }
     }
@@ -545,24 +573,30 @@ pub fn compose(s: &State) -> Screen {
     }
 
     match &s.ui {
-        Ui::Help => {
-            let body: Vec<(String, bool)> =
-                s.help_lines().into_iter().map(|l| (l, false)).collect();
-            overlay(
-                &mut lines,
-                x0,
-                cols,
-                rows,
-                "keys (any key closes)",
-                &body,
-                s,
+        Ui::Help { query, offset } => {
+            let title = query.as_ref().map_or_else(
+                || "Keys  / filter  Up/Down  Esc close".to_string(),
+                |q| format!("Keys /{q}"),
             );
+            let mut body: Vec<_> = s
+                .help_lines(query.as_deref())
+                .into_iter()
+                .skip(*offset)
+                .take(rows.saturating_sub(2).max(1))
+                .map(|l| (l, false))
+                .collect();
+            if body.is_empty() {
+                body.push(("No matching keys".into(), false));
+            }
+            overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }
         Ui::Picker(sel) => {
             let body: Vec<(String, bool)> = s
                 .workspaces
                 .iter()
                 .enumerate()
+                .skip(sel.saturating_sub(rows.saturating_sub(3)))
+                .take(rows.saturating_sub(2).max(1))
                 .map(|(i, ws)| {
                     (
                         format!("{} {} ({} tabs)", i + 1, ws.name, ws.tabs.len()),
@@ -653,8 +687,9 @@ pub fn compose(s: &State) -> Screen {
             let body: Vec<(String, bool)> = all
                 .iter()
                 .filter(|host| host.contains(filter.as_str()))
-                .take(rows.saturating_sub(4).max(1))
                 .enumerate()
+                .skip(sel.saturating_sub(rows.saturating_sub(3)))
+                .take(rows.saturating_sub(2).max(1))
                 .map(|(i, host)| {
                     (
                         if s.config.host(host).production {
