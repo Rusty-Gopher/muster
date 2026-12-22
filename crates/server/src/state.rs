@@ -1470,6 +1470,7 @@ impl State {
             "done" => Some(Status::Done),
             _ => None,
         });
+        let compact = agents.is_some() && self.area().w < 44;
         let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         for (wi, w) in self.workspaces.iter().enumerate() {
             for (ti, t) in w.tabs.iter().enumerate() {
@@ -1493,7 +1494,9 @@ impl State {
                         (None, None) if p.title.is_empty() => "shell".into(),
                         (None, None) => short_title(&p.title),
                     };
-                    let line = if t.panes.len() > 1 {
+                    let line = if t.panes.len() > 1
+                        || (agents.is_some() && t.name.is_some() && p.name.is_some())
+                    {
                         format!("{} / {} {} / {pane}", w.name, ti + 1, t.label())
                     } else {
                         format!("{} / {} {}", w.name, ti + 1, t.label())
@@ -1507,7 +1510,12 @@ impl State {
                         line
                     } else {
                         let age = p.status_since.elapsed().as_secs();
-                        format!("[{:?} {}m{:02}s] {line}", p.status, age / 60, age % 60)
+                        if compact {
+                            let state = ["WAIT", "RUN", "DONE"][group];
+                            format!("{state} {}m #{} {pane} / {}", age / 60, ti + 1, w.name)
+                        } else {
+                            format!("[{:?} {}m{:02}s] {line}", p.status, age / 60, age % 60)
+                        }
                     };
                     if agents.is_some() || fuzzy(filter, &line) {
                         groups[group].push((line, (wi, ti, p.id)));
@@ -2444,6 +2452,40 @@ mod tests {
         assert_eq!(s.message.as_deref(), Some("match unavailable"));
     }
 
+    #[test]
+    fn ns_11_selected_host_and_workspace_stay_visible() {
+        let (mut s, _) = state(b"");
+        s.size = (32, 6);
+        for i in 1..10 {
+            s.workspaces.push(Workspace {
+                name: format!("project{i}"),
+                tabs: vec![],
+                active: 0,
+            });
+        }
+        let visible = |s: &State, needle: &str| {
+            crate::compose::compose(s).lines.iter().any(|row| {
+                row.iter()
+                    .map(|c| c.ch)
+                    .collect::<String>()
+                    .contains(needle)
+            })
+        };
+        s.ui = Ui::Picker(9);
+        assert!(visible(&s, "project9"));
+        s.ui = Ui::Hosts {
+            all: (0..10).map(|i| format!("host{i}")).collect(),
+            filter: String::new(),
+            sel: 9,
+        };
+        assert!(visible(&s, "host9"));
+        s.workspaces[0].tabs[0].panes[0].status = Status::Blocked;
+        s.ui = Ui::Goto {
+            filter: "@".into(),
+            sel: 0,
+        };
+        assert!(visible(&s, "WAIT 0m #1 shell"));
+    }
     #[test]
     fn ns_02_agent_filter() {
         let (mut s, _) = state(b"");

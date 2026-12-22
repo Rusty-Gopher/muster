@@ -700,7 +700,29 @@ pub fn compose(s: &State) -> Screen {
             };
             let agents = filter.starts_with('@');
             let title = if agents {
-                format!("Agents ({})  {filter}", entries.len())
+                let mut title = format!("Agents ({})  {filter}", entries.len());
+                if filter == "@" && cols >= 60 {
+                    let mut counts = [0usize; 3];
+                    for p in s
+                        .workspaces
+                        .iter()
+                        .flat_map(|w| &w.tabs)
+                        .flat_map(|t| &t.panes)
+                        .filter(|p| !p.dead)
+                    {
+                        match p.status {
+                            Status::Blocked => counts[0] += 1,
+                            Status::Working => counts[1] += 1,
+                            Status::Done => counts[2] += 1,
+                            Status::Unknown => {}
+                        }
+                    }
+                    let [waiting, working, done] = counts;
+                    title.push_str(&format!(
+                        "   {waiting} waiting   {working} working   {done} done"
+                    ));
+                }
+                title
             } else {
                 format!("go to: {filter}")
             };
