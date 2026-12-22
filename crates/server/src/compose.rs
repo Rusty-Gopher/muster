@@ -594,8 +594,9 @@ pub fn compose(s: &State) -> Screen {
             let body: Vec<(String, bool)> = s
                 .goto_entries(filter)
                 .into_iter()
-                .take(rows.saturating_sub(4).max(1))
                 .enumerate()
+                .skip(sel.saturating_sub(rows.saturating_sub(5)))
+                .take(rows.saturating_sub(4).max(1))
                 .map(|(i, (line, _))| (line, i == *sel))
                 .collect();
             overlay(

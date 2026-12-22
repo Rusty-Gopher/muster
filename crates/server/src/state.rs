@@ -41,6 +41,7 @@ pub struct PaneRt {
     /// Cleared once the shell has been reaped, after which `pid` may belong to another process.
     pub alive: Arc<AtomicBool>,
     pub status: Status,
+    pub status_since: Instant,
     /// Set for a pane that runs `ssh` to this host.
     pub host: Option<String>,
     /// The SSH program ended; the pane waits for reconnect or close (FR-18).
@@ -599,6 +600,7 @@ impl State {
             out.redraw = true;
             out.bell = s == Status::Blocked && hidden && bell_on;
             pane.status = s;
+            pane.status_since = Instant::now();
             if let Some(name) = label.as_ref().filter(|_| out.bell) {
                 self.message = Some(format!("waiting for you: {name}"));
             }
@@ -1354,6 +1356,20 @@ impl State {
                     } else {
                         format!("{} / {} {}", w.name, ti + 1, t.label())
                     };
+                    let filter = if let Some(q) = filter.strip_prefix('@') {
+                        if p.status == Status::Unknown {
+                            continue;
+                        }
+                        q
+                    } else {
+                        filter
+                    };
+                    let line = if p.status == Status::Unknown {
+                        line
+                    } else {
+                        let age = p.status_since.elapsed().as_secs();
+                        format!("[{:?} {}m{:02}s] {line}", p.status, age / 60, age % 60)
+                    };
                     if fuzzy(filter, &line) {
                         out.push((line, (wi, ti, p.id)));
                     }
@@ -1942,6 +1958,7 @@ mod tests {
                 pid: 0,
                 alive: Arc::new(AtomicBool::new(true)),
                 status: Status::Unknown,
+                status_since: Instant::now(),
                 host: None,
                 dead: false,
                 active: false,
@@ -2126,6 +2143,14 @@ mod tests {
         assert!(!child.wait().unwrap().success());
     }
 
+    #[test]
+    fn ns_02_agent_filter() {
+        let (mut s, _) = state(b"");
+        assert!(s.goto_entries("@").is_empty());
+        s.workspaces[0].tabs[0].panes[0].status = Status::Blocked;
+        assert!(s.goto_entries("@blocked")[0].0.contains("Blocked"));
+        assert!(s.goto_entries("@done").is_empty());
+    }
     #[test]
     fn fr_25_fuzzy_matches_letters_in_order() {
         assert!(

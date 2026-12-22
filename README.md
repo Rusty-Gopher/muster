@@ -42,3 +42,7 @@ Run `muster setup codex` or `muster setup claude` to preview optional hooks.
 Confirm to install, then restart the agent. Review Codex hooks with `/hooks`.
 Status marks reflect events reported by the pane. They can be stale or spoofed.
 They never grant permission or approve a command.
+
+Press `Ctrl+B g`, then type `@` to show panes reporting agent status.
+Filter with `@blocked` or `@working` and press Enter to jump. Each row
+shows time since the last status change as of the latest redraw.
