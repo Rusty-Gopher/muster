@@ -111,3 +111,49 @@ fn ns_07_paths() {
         ["/a b"]
     );
 }
+
+pub fn create(branch: &str, path: &str) -> Result<String, String> {
+    if branch.starts_with('-')
+        || branch.contains(char::is_control)
+        || path.is_empty()
+        || path.contains(char::is_control)
+        || std::fs::symlink_metadata(path).is_ok()
+    {
+        return Err("Choose a new branch and an unused destination".into());
+    }
+    let status = Command::new("/usr/bin/git")
+        .args([
+            "--no-pager",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "worktree",
+            "add",
+            "-b",
+            branch,
+            "--",
+            path,
+            "HEAD",
+        ])
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(
+            "Git could not create the worktree. Check branch and destination before retrying."
+                .into(),
+        );
+    }
+    Ok(format!("Created {path} on {branch}"))
+}
+
+#[test]
+fn ns_07_refuse_existing_paths_and_options() {
+    assert!(create("main", ".").is_err());
+    assert!(create("--force", "missing").is_err());
+}

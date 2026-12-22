@@ -22,6 +22,7 @@ Usage:
   muster ls            list workspaces and tabs
   muster git          show branch and changed entry count
   muster worktree list | open PATH   list roots or start a shell in one
+  muster worktree new BRANCH PATH   create a new branch and worktree
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
@@ -244,6 +245,7 @@ fn main() -> ExitCode {
         ["open", name] if !name.starts_with('-') => open(session, name),
         ["git"] => project::status(),
         ["worktree", "list"] => project::worktrees(None),
+        ["worktree", "new", branch, path] => project::create(branch,path),
         ["worktree", "open", path] => project::worktrees(Some(path)),
         ["ls"] => list(session),
         ["doctor"] => {

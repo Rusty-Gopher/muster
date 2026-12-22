@@ -70,3 +70,7 @@ require their explicit bindings.
 `muster worktree list` shows local worktree roots. Use
 `muster worktree open PATH` to start a shell there in the current pane.
 Exit that shell to return. Worktrees share your account and Git repository.
+
+`muster worktree new feature/search ../search` creates a fresh branch at
+HEAD in a new directory. Uncommitted changes stay in the original worktree.
+Use only with trusted repositories. Muster never merges or removes worktrees.
