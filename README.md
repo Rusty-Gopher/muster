@@ -79,3 +79,12 @@ Run `muster review` inside the worktree to inspect unstaged tracked changes,
 or `muster review --staged` for the index. Pipe to `less` for navigation.
 Both views disable external diffs and text conversion and refuse more than
 512 KiB of output. Binary files are summarized. Untracked files are omitted.
+
+## Recovery
+
+After reboot, `muster restore` previews the last saved layout without
+starting processes. Run `muster` to open the session. In the intended
+project pane, run `muster resume codex` or `muster resume claude` to choose
+a conversation in the agent's picker. Append a session UUID to request
+a specific conversation. The agent checks availability. Muster never
+stores transcripts or replays shell commands. SSH reconnection stays manual.

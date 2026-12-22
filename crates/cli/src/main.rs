@@ -3,6 +3,7 @@
 mod doctor;
 mod json;
 mod project;
+mod recovery;
 mod setup;
 
 use muster_proto::{ClientMsg, ServerMsg, read_body, session_socket, valid_name};
@@ -24,6 +25,8 @@ Usage:
   muster review [--staged]   show local tracked changes
   muster worktree list | open PATH   list roots or start a shell in one
   muster worktree new BRANCH PATH   create a new branch and worktree
+  muster restore       preview the saved layout without launching it
+  muster resume codex|claude [UUID]   resume an agent in this directory
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
@@ -244,6 +247,9 @@ fn main() -> ExitCode {
             Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
         }
         ["open", name] if !name.starts_with('-') => open(session, name),
+        ["restore"] => muster_server::preview_layout(session),
+        ["resume",agent]=>recovery::resume(agent,None),
+        ["resume",agent,id]=>recovery::resume(agent,Some(id)),
         ["git"] => project::status(),
         ["review"] => project::review(false),
         ["review", "--staged"] => project::review(true),

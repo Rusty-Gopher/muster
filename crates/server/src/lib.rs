@@ -261,6 +261,41 @@ fn layout_path(session: &str) -> Option<PathBuf> {
     Some(base.join("muster").join(format!("{session}.layout.toml")))
 }
 
+/// Read the same owner-checked layout as startup without creating a session.
+pub fn preview_layout(session: &str) -> Result<String, String> {
+    if !muster_proto::valid_name(session) {
+        return Err("Invalid session name".into());
+    }
+    let path = layout_path(session).ok_or("Missing state directory")?;
+    let text = config::read_own(&path, rustix::process::getuid().as_raw())?;
+    let mut lines = Vec::new();
+    for (name, tabs) in config::parse_layout(&text)? {
+        lines.push(name);
+        for (i, t) in tabs.iter().enumerate() {
+            lines.push(format!(
+                "  {} {}",
+                i + 1,
+                t.name.as_deref().unwrap_or("shell")
+            ));
+            for pane in t
+                .saved
+                .as_ref()
+                .map_or(std::slice::from_ref(t), |s| s.panes.as_slice())
+            {
+                let detail = if let Some(h) = &pane.host {
+                    format!("SSH {h} (manual)")
+                } else if let Some(dir) = &pane.dir {
+                    format!("{:?}", dir)
+                } else {
+                    "local shell".into()
+                };
+                lines.push(format!("    {detail}"));
+            }
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         let _ = fs::DirBuilder::new()
