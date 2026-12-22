@@ -80,3 +80,34 @@ fn ns_04_status() {
     assert!(summary("").is_err());
     assert!(!display("\x1b[31m\x07").contains('\x1b'));
 }
+
+fn paths(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .filter(|s| s.starts_with('/') && !s.contains(char::is_control) && !s.contains('\u{fffd}'))
+}
+pub fn worktrees(open: Option<&str>) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+    let raw = git(&["worktree", "list", "--porcelain", "-z"])?;
+    if let Some(path) = open {
+        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        if !paths(&raw).any(|p| path == std::path::Path::new(p)) {
+            return Err("Choose a registered worktree root".into());
+        }
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| s.starts_with('/'))
+            .unwrap_or_else(|| "/bin/sh".into());
+        return Err(Command::new(shell).current_dir(path).exec().to_string());
+    }
+    Ok(paths(&raw).collect::<Vec<_>>().join("\n"))
+}
+
+#[test]
+fn ns_07_paths() {
+    assert_eq!(
+        paths("worktree /a b\0HEAD foo\0\0worktree /bad\nname\0worktree ../bad\0")
+            .collect::<Vec<_>>(),
+        ["/a b"]
+    );
+}

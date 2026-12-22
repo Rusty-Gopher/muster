@@ -66,3 +66,7 @@ Press `Ctrl+B g`, then type `>` and part of an action name. The command
 palette shows current bindings. Use arrows and Enter to run a command.
 Closing panes, tabs or workspaces and approving clipboard requests still
 require their explicit bindings.
+
+`muster worktree list` shows local worktree roots. Use
+`muster worktree open PATH` to start a shell there in the current pane.
+Exit that shell to return. Worktrees share your account and Git repository.
