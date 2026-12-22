@@ -262,6 +262,10 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
         });
     }
 
+    let alerts = alerts(
+        std::env::var("MUSTER_NOTIFY").as_deref() == Ok("1")
+            && std::env::var_os("SSH_CONNECTION").is_none(),
+    );
     let mut renderer = Renderer::new(p.kitty);
     let mut buf = Vec::new();
     loop {
@@ -273,6 +277,9 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
                 renderer.draw(&f, size().unwrap_or((f.cols, f.rows)), &mut buf);
                 if f.bell {
                     buf.push(0x07);
+                    if let Some(tx) = &alerts {
+                        let _ = tx.try_send(());
+                    }
                 }
                 let mut out = std::io::stdout().lock();
                 out.write_all(&buf)
@@ -286,6 +293,53 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
     }
 }
 
+fn alerts(enabled: bool) -> Option<std::sync::mpsc::SyncSender<()>> {
+    use std::process::{Command, Stdio};
+    if !enabled {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("desktop alerts".into())
+        .spawn(move || {
+            let mut last = None;
+            while rx.recv().is_ok() {
+                let now = Instant::now();
+                if !alert_due(last, now) {
+                    continue;
+                }
+                last = Some(now);
+                let _ = Command::new("/usr/bin/timeout")
+                    .args([
+                        "-k",
+                        "1",
+                        "3",
+                        "/usr/bin/notify-send",
+                        "Muster",
+                        "A background pane needs attention",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+fn alert_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))
+}
+
+#[test]
+fn ns_03_disabled_and_duplicate_alerts() {
+    assert!(alerts(false).is_none());
+    let t = Instant::now();
+    assert!(alert_due(None, t));
+    assert!(!alert_due(Some(t), t + Duration::from_secs(9)));
+    assert!(alert_due(Some(t), t + Duration::from_secs(10)));
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -46,3 +46,8 @@ They never grant permission or approve a command.
 Press `Ctrl+B g`, then type `@` to show panes reporting agent status.
 Filter with `@blocked` or `@working` and press Enter to jump. Each row
 shows time since the last status change as of the latest redraw.
+
+Use `MUSTER_NOTIFY=1 muster` on a local desktop to add generic notifications
+to background permission bells. Requires /usr/bin/notify-send and /usr/bin/timeout.
+Alerts are limited to one every ten seconds. The terminal bell still works
+without either helper. Set `bell = false` to silence both.
