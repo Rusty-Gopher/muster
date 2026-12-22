@@ -7,19 +7,19 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.1.1/muster_0.1.1-1_amd64.deb) to Downloads, then run
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.2.0/muster_0.2.0-1_amd64.deb) to Downloads, then run
 
 ```sh
-sudo apt install "$HOME/Downloads/muster_0.1.1-1_amd64.deb"
+sudo apt install "$HOME/Downloads/muster_0.2.0-1_amd64.deb"
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.1.1 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.2.0 muster
 ```
 
-[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.1.1)
+[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.2.0)
 
 ## Start Muster
 

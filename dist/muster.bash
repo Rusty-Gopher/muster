@@ -8,9 +8,11 @@ _muster() {
             done
             COMPREPLY=($(compgen -W "${names[*]}" -- "$cur"))
             ;;
-        setup) COMPREPLY=($(compgen -W "claude" -- "$cur")) ;;
+        setup|resume) COMPREPLY=($(compgen -W "claude codex" -- "$cur")) ;;
+        worktree) COMPREPLY=($(compgen -W "list open new" -- "$cur")) ;;
+        review) COMPREPLY=($(compgen -W "--staged" -- "$cur")) ;;
         -s|--session) ;;
-        *) COMPREPLY=($(compgen -W "attach ls doctor open setup kill-server -s --version --help" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "attach ls doctor git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
     esac
 }
 complete -F _muster muster

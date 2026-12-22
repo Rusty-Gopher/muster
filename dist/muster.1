@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-07" "muster 0.1.1" "User Commands"
+.TH MUSTER 1 "2026-12-22" "muster 0.2.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -36,6 +36,24 @@ as a workspace.
 Check sockets, file modes, config, clipboard and link helpers, SSH forwarding
 and two kernel settings. Exits non-zero if something is wrong.
 .TP
+.B setup codex
+Preview optional Codex status hooks and confirm before installing them.
+.TP
+.B git
+Show the branch and number of changed entries in a trusted working tree.
+.TP
+.B review [--staged]
+Show unstaged or staged changes to tracked files.
+.TP
+.B worktree list | open PATH | new BRANCH PATH
+List worktrees, start a shell in one or create a fresh branch and worktree.
+.TP
+.B restore
+Preview the saved layout without launching programs.
+.TP
+.B resume codex|claude [UUID]
+Open the agent session picker or resume the given conversation.
+.TP
 .B setup claude
 Show the Claude Code hooks that set the status marks and install them after
 a yes. Run setup again to update older hooks that mark idle sessions as waiting.
@@ -62,6 +80,7 @@ detaches,
 .B ctrl+b ctrl+b
 sends a real ctrl+b.
 Shift with Page Up, Page Down, Home or End scrolls without the prefix.
+Press ctrl+b g and use @ for agent status, / for global search or > for commands.
 .SH CLIPBOARD
 Programs cannot read the clipboard through OSC 52.
 To allow copy requests, set
@@ -91,6 +110,9 @@ keystrokes.
 .TP
 .B MUSTER
 Set inside every pane.
+.TP
+.B MUSTER_NOTIFY
+Set to 1 to request local desktop notifications for background permission bells.
 .TP
 .BR VISUAL ", " EDITOR
 Used by
