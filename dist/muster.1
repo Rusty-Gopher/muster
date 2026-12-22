@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-22" "muster 0.2.0" "User Commands"
+.TH MUSTER 1 "2026-12-22" "muster 0.3.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -81,6 +81,15 @@ detaches,
 sends a real ctrl+b.
 Shift with Page Up, Page Down, Home or End scrolls without the prefix.
 Press ctrl+b g and use @ for agent status, / for global search or > for commands.
+In help, use the arrows to scroll, / to filter and Esc to exit.
+Agent filters @blocked, @working and @done accept optional label text.
+After entering /text in the picker, press Enter for all workspaces or
+ctrl+w for the current one. Use n and N to move among up to 100 matching
+rows, Enter to view a match in copy mode or Esc to cancel.
+.SH APPEARANCE
+In the [theme] section, set preset to "dark", "light", "contrast" or
+"terminal". Set ascii_marks to true for ASCII status marks.
+Reload the configuration with ctrl+b R.
 .SH CLIPBOARD
 Programs cannot read the clipboard through OSC 52.
 To allow copy requests, set

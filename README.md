@@ -9,6 +9,15 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
+The links below install the published v0.2.0 release. To try the v0.3.0
+features described here from this checkout, build with Rust 1.97+ and use
+a separate session so your running server stays untouched.
+
+```sh
+cargo build --release --locked
+./target/release/muster -s preview
+```
+
 **Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.2.0/muster_0.2.0-1_amd64.deb) to Downloads, then run
 
 ```sh
@@ -27,7 +36,8 @@ cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.2.0
 
 Open a terminal, type `muster`, and press **Enter**.
 Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
-Use the same prefix before each shortcut below.
+Use the arrow keys to scroll help, press `/` to filter by key or action,
+and press `Esc` to close it. Use the same prefix before each shortcut below.
 
 | Key after `Ctrl+B` | Action |
 | --- | --- |
@@ -52,6 +62,10 @@ To see all agents, press **`Ctrl+B` then `g`** and type `@`.
 | `!` | Blocked | `@blocked` | The agent needs input or permission. |
 | `✓` | Done | `@done` | The agent finished its turn. |
 
+The agent list puts blocked panes first. On narrow screens the labels
+are `WAIT`, `RUN` and `DONE`. The tab bar shows a waiting count when space
+allows. Use `Ctrl+B` then `P` to name a pane. Type `@blocked api` to find
+blocked panes matching “api” in their workspace, tab or pane label.
 Use the arrow keys to select a pane and press **Enter** to open it.
 The time beside each status shows how long the pane has been in that state
 as of the last screen refresh.
@@ -87,9 +101,33 @@ select a result, or **Esc** to cancel.
 | `/retry` | Press **Enter** to search retained output, then **Enter** on a match to open copy mode |
 | `>split` | Find split commands and see their current key bindings |
 
-Search returns the newest literal match per pane, up to 100 panes. Matches
-cannot span wrapped rows and can expire as output scrolls away. Closing panes,
+After typing `/text`, press **Enter** to search all workspaces or **Ctrl+W**
+to search the current workspace. Use **n** and **N** or the arrow keys to
+select a row. **Enter** opens the result in copy mode with the match
+underlined. **Esc** cancels the search.
+
+Search rotates among panes, starting at the newest rows in each. It returns
+up to 100 matching rows in total, one literal match per row. Matches cannot
+span wrapped rows and can expire as output scrolls away. Closing panes,
 tabs, or workspaces and approving clipboard requests require their explicit shortcuts.
+
+## Appearance
+
+In `~/.config/muster/config.toml`, choose `dark` (default), `light`, `contrast`
+or `terminal`. The terminal preset uses your terminal's default bar colors.
+Press `Ctrl+B` then `R` to reload.
+
+```toml
+[theme]
+preset = "contrast"
+ascii_marks = true
+# Optional color overrides accept 0 through 255, "#rrggbb" or "default".
+# accent = 11
+```
+
+ASCII status marks use `*` for working, `!` for blocked and `+` for done.
+Colors can be set individually with `accent`, `accent_fg`, `bar_fg`, `bar_bg`
+and `dim`. These settings leave pane content unchanged.
 
 ## Git
 

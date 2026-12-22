@@ -1899,6 +1899,12 @@ fn nfr_measurements() {
     );
 
     let mut a = attach(&s, hello(120, 40));
+    let statuses = std::env::var_os("MUSTER_BENCH_STATUS").is_some();
+    if statuses {
+        eprintln!("synthetic status hints enabled");
+        a.keys("printf '\\033]7717;state=working\\007'\r");
+        a.wait_bar("●");
+    }
     a.keys("cat\r");
     a.settle();
     let mut lat = Vec::new();
@@ -1928,7 +1934,13 @@ fn nfr_measurements() {
 
     for _ in 0..19 {
         a.prefix("c");
+        if statuses {
+            a.keys("printf '\\033]7717;state=blocked\\007'\r");
+        }
         a.settle();
+    }
+    if statuses {
+        assert_eq!(list(&s).matches("[blocked]").count(), 19);
     }
     assert_eq!(list(&s).lines().count(), 21);
     std::thread::sleep(Duration::from_secs(3));
