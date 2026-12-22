@@ -1082,6 +1082,15 @@ impl State {
                     };
                     return;
                 }
+                let commands = filter.strip_prefix('>').map(|q| self.commands(q));
+                if key == Key::Enter
+                    && let Some(entries) = &commands
+                {
+                    if let Some((action, _)) = entries.get(sel) {
+                        self.run(*action, spawn, fx);
+                    }
+                    return;
+                }
                 let shown = self.goto_entries(&filter);
                 match key {
                     Key::Esc | Key::Ctrl('c') => return,
@@ -1093,7 +1102,12 @@ impl State {
                     }
                     Key::Up | Key::Ctrl('p') => sel = sel.saturating_sub(1),
                     Key::Down | Key::Ctrl('n') => {
-                        sel = (sel + 1).min(shown.len().saturating_sub(1))
+                        sel = (sel + 1).min(
+                            commands
+                                .as_ref()
+                                .map_or(shown.len(), Vec::len)
+                                .saturating_sub(1),
+                        )
                     }
                     Key::Backspace => {
                         filter.pop();
@@ -2041,6 +2055,31 @@ impl State {
         let _ = p.input.try_send(bytes);
     }
 
+    pub fn commands(&self, q: &str) -> Vec<(Action, String)> {
+        ACTIONS
+            .iter()
+            .filter_map(|&(a, name, _, desc)| {
+                // Sensitive actions require the explicit binding, never a fuzzy match.
+                if matches!(
+                    a,
+                    Action::ClosePane
+                        | Action::CloseWorkspace
+                        | Action::CloseTab
+                        | Action::AcceptClipboard
+                ) {
+                    return None;
+                }
+                let key = self.config.keys.iter().find(|(_, b)| *b == a)?.0;
+                (fuzzy(q, name) || fuzzy(q, desc)).then(|| {
+                    (
+                        a,
+                        format!("ctrl+{} {:<10} {desc}", self.config.prefix, keys::name(key)),
+                    )
+                })
+            })
+            .collect()
+    }
+
     pub fn help_lines(&self) -> Vec<String> {
         let prefix = format!("ctrl+{}", self.config.prefix);
         let mut lines: Vec<String> = ACTIONS
@@ -2269,6 +2308,17 @@ mod tests {
         assert!(!child.wait().unwrap().success());
     }
 
+    #[test]
+    fn ns_06_palette() {
+        let (mut s, _) = state(b"");
+        assert!(s.commands("close_tab").is_empty());
+        s.ui = Ui::Goto {
+            filter: ">help".into(),
+            sel: 0,
+        };
+        s.key(Key::Enter, &mut no_spawn, &mut vec![]);
+        assert_eq!(s.ui, Ui::Help);
+    }
     #[test]
     fn ns_05_search_and_jump() {
         let (mut s, _) = state(b"hello world");

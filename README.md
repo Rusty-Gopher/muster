@@ -61,3 +61,8 @@ For global search press `Ctrl+B g`, type `/text` and press Enter. Use arrows
 and Enter to jump into copy mode, or Esc to cancel. Results show the newest
 literal match per pane (up to 100 panes) in live memory. Matches cannot span
 wrapped rows and can expire as new output arrives.
+
+Press `Ctrl+B g`, then type `>` and part of an action name. The command
+palette shows current bindings. Use arrows and Enter to run a command.
+Closing panes, tabs or workspaces and approving clipboard requests still
+require their explicit bindings.

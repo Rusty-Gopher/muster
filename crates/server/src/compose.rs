@@ -620,13 +620,20 @@ pub fn compose(s: &State) -> Screen {
             );
         }
         Ui::Goto { filter, sel } => {
-            let body: Vec<(String, bool)> = s
-                .goto_entries(filter)
+            let entries: Vec<String> = if let Some(q) = filter.strip_prefix('>') {
+                s.commands(q).into_iter().map(|(_, text)| text).collect()
+            } else {
+                s.goto_entries(filter)
+                    .into_iter()
+                    .map(|(text, _)| text)
+                    .collect()
+            };
+            let body: Vec<(String, bool)> = entries
                 .into_iter()
                 .enumerate()
                 .skip(sel.saturating_sub(rows.saturating_sub(5)))
                 .take(rows.saturating_sub(4).max(1))
-                .map(|(i, (line, _))| (line, i == *sel))
+                .map(|(i, line)| (line, i == *sel))
                 .collect();
             overlay(
                 &mut lines,
