@@ -3,7 +3,9 @@
 A multi-tab terminal for Linux. Run shells and agents side by side, split panes,
 and reconnect from another device. Agents can exchange messages through their own tools.
 
-![Switching tabs, splitting panes and reconnecting to a sample session](assets/demo.gif)
+[Install](#install) · [Agent status](#agent-status) · [Search and commands](#search-and-commands) · [Git](#git) · [Recovery](#recovery)
+
+![Muster TUI tour with sample agent states, split panes, cross-pane search, the command palette, workspace and SSH pickers, and default shortcuts](assets/tui-tour.gif)
 
 ## Install
 
@@ -24,61 +26,91 @@ cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.2.0
 ## Start Muster
 
 Open a terminal, type `muster`, and press **Enter**.
-Press `Ctrl+B ?` for shortcuts or `Ctrl+B q` to detach.
+Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
+Use the same prefix before each shortcut below.
 
-## Safe by design
+| Key after `Ctrl+B` | Action |
+| --- | --- |
+| `c` | Open a tab |
+| `v` or `-` | Split right or below |
+| `z` | Zoom the focused pane or return to the split layout |
+| `w` | Switch workspaces |
+| `s` | Choose an SSH host |
+| `g` | Find a pane, agent, or command |
+| `q` | Detach and leave the session running |
 
-No telemetry or network listener. Muster redraws terminal output and gives
-agents no API to control other tabs. They still share your Linux account.
-
-## From your phone
-
-In Termux or another SSH client, run `ssh -t user@host muster`.
-You take over the session from your desktop. Detach to keep it running.
+[Watch the detach and reconnect demo](assets/demo.gif)
 
 ## Agent status
 
-Run `muster setup codex` or `muster setup claude` to preview optional hooks.
-Confirm to install, then restart the agent. Review Codex hooks with `/hooks`.
-Status marks reflect events reported by the pane. They can be stale or spoofed.
-They never grant permission or approve a command.
+Press **`Ctrl+B` then `o`** to jump to the next pane waiting for input.
+To see all agents, press **`Ctrl+B` then `g`** and type `@`.
 
-Press `Ctrl+B g`, then type `@` to show panes reporting agent status.
-Filter with `@blocked` or `@working` and press Enter to jump. Each row
-shows time since the last status change as of the latest redraw.
+| Tab mark | Status | Filter | Meaning |
+| :---: | --- | --- | --- |
+| `●` | Working | `@working` | The agent is processing a request. |
+| `!` | Blocked | `@blocked` | The agent needs input or permission. |
+| `✓` | Done | `@done` | The agent finished its turn. |
 
-Use `MUSTER_NOTIFY=1 muster` on a local desktop to add generic notifications
-to background permission bells. Requires /usr/bin/notify-send and /usr/bin/timeout.
-Alerts are limited to one every ten seconds. The terminal bell still works
-without either helper. Set `bell = false` to silence both.
+Use the arrow keys to select a pane and press **Enter** to open it.
+The time beside each status shows how long the pane has been in that state
+as of the last screen refresh.
 
-Run `muster git` in a trusted working directory to see the branch and
-number of changed Git status entries. Untracked directories count once.
-Submodules are excluded. This runs only on demand and uses system Git
-and GNU timeout. Git can use configured content filters.
+### Enable status hooks
 
-For global search press `Ctrl+B g`, type `/text` and press Enter. Use arrows
-and Enter to jump into copy mode, or Esc to cancel. Results show the newest
-literal match per pane (up to 100 panes) in live memory. Matches cannot span
-wrapped rows and can expire as new output arrives.
+1. Run `muster setup codex` for Codex or `muster setup claude` for Claude Code.
+2. Review the proposed changes. Enter `y` to install or press **Enter** to cancel.
+3. Restart the agent in a Muster pane. In Codex, review the hooks with `/hooks`.
 
-Press `Ctrl+B g`, then type `>` and part of an action name. The command
-palette shows current bindings. Use arrows and Enter to run a command.
-Closing panes, tabs or workspaces and approving clipboard requests still
-require their explicit bindings.
+> [!NOTE]
+> Any program in a pane can report a status. A mark may be stale or misleading.
+> Check the request in the agent before granting permission. Muster never approves it for you.
 
-`muster worktree list` shows local worktree roots. Use
-`muster worktree open PATH` to start a shell there in the current pane.
-Exit that shell to return. Worktrees share your account and Git repository.
+### Desktop notifications
 
-`muster worktree new feature/search ../search` creates a fresh branch at
-HEAD in a new directory. Uncommitted changes stay in the original worktree.
-Use only with trusted repositories. Muster never merges or removes worktrees.
+Start the local client with `MUSTER_NOTIFY=1 muster` to receive a generic alert
+when a background pane requests attention.
 
-Run `muster review` inside the worktree to inspect unstaged tracked changes,
-or `muster review --staged` for the index. Pipe to `less` for navigation.
-Both views disable external diffs and text conversion and refuse more than
-512 KiB of output. Binary files are summarized. Untracked files are omitted.
+- Alerts require `/usr/bin/notify-send` and `/usr/bin/timeout`. The terminal bell works without them.
+- Muster sends at most one desktop alert every 10 seconds. Alerts omit pane content.
+- Set `bell = false` in `~/.config/muster/config.toml` to silence both the bell and desktop alerts.
+
+## Search and commands
+
+Press `Ctrl+B` then `g` to open the picker. Use the arrow keys and **Enter** to
+select a result, or **Esc** to cancel.
+
+| Type | Action |
+| --- | --- |
+| `logs` | Find a workspace, tab, or pane by name |
+| `@` | List panes reporting agent status |
+| `/retry` | Press **Enter** to search retained output, then **Enter** on a match to open copy mode |
+| `>split` | Find split commands and see their current key bindings |
+
+Search returns the newest literal match per pane, up to 100 panes. Matches
+cannot span wrapped rows and can expire as output scrolls away. Closing panes,
+tabs, or workspaces and approving clipboard requests require their explicit shortcuts.
+
+## Git
+
+Run these commands in a trusted working directory. Muster runs Git on demand.
+Git may run configured content filters.
+
+| Command | Action |
+| --- | --- |
+| `muster git` | Show the branch and number of changed entries |
+| `muster review` | Show unstaged changes to tracked files |
+| `muster review --staged` | Show staged changes |
+| `muster worktree list` | List local worktree roots |
+| `muster worktree open PATH` | Start a shell in a worktree. Run `exit` to return. |
+| `muster worktree new feature/search ../search` | Create a branch at HEAD and check it out in a new directory |
+
+Status counts an untracked directory once and excludes submodules. Review
+omits untracked files, summarizes binary changes, disables external diffs and
+text conversion, and limits output to 512 KiB. Pipe to `less` for navigation.
+
+Worktrees share your account and repository. Uncommitted changes stay in
+the original worktree. Muster never merges or removes worktrees.
 
 ## Recovery
 
@@ -88,3 +120,13 @@ project pane, run `muster resume codex` or `muster resume claude` to choose
 a conversation in the agent's picker. Append a session UUID to request
 a specific conversation. The agent checks availability. Muster never
 stores transcripts or replays shell commands. SSH reconnection stays manual.
+
+## Security
+
+No telemetry or network listener. Muster redraws terminal output and gives
+agents no API to control other tabs. They still share your Linux account.
+
+## Connect from a phone
+
+In Termux or another SSH client, run `ssh -t user@host muster`.
+You take over the session from your desktop. Detach to keep it running.
