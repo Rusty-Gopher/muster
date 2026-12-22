@@ -83,6 +83,16 @@ fn overlay(
     }
 }
 
+fn display_mark(ch: char, ascii: bool) -> char {
+    match (ascii, ch) {
+        (true, '●') => '*',
+        (true, '✓') => '+',
+        (true, '×') => 'x',
+        (true, '·') => '.',
+        _ => ch,
+    }
+}
+
 fn mark(tab: &crate::state::Tab) -> Option<(char, Color)> {
     if tab.dead() {
         return Some(('×', Color::Indexed(9)));
@@ -165,7 +175,9 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
         .iter()
         .enumerate()
         .map(|(ti, tab)| {
-            let state = mark(tab).map_or(String::new(), |(ch, _)| format!("{ch} "));
+            let state = mark(tab).map_or(String::new(), |(ch, _)| {
+                format!("{} ", display_mark(ch, s.config.theme.ascii_marks))
+            });
             let prod = match tab.host().map(|h| s.config.host(h)) {
                 Some(st) if st.production => "PROD ",
                 _ => "",
@@ -522,7 +534,7 @@ pub fn compose(s: &State) -> Screen {
                     .min_by_key(|(ch, _)| "!●✓×·".chars().position(|c| c == *ch));
                 if let Some((ch, colour)) = urgent {
                     line[at.saturating_sub(2)] = Cell {
-                        ch,
+                        ch: display_mark(ch, t.ascii_marks),
                         fg: if current { fg } else { colour },
                         bg,
                         attrs: attr::BOLD,

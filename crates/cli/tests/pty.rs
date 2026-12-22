@@ -2126,3 +2126,13 @@ fn ns_13_short_help_filters_without_running_actions() {
     a.settle();
     assert_eq!(a.value("echo safe"), "safe");
 }
+
+#[test]
+fn ns_14_ascii_status() {
+    let s = server_with("ns14", "[theme]\npreset='contrast'\nascii_marks=true");
+    let mut a = attach(&s, hello(100, 18));
+    a.keys("printf '\\033]7717;state=working\\007'\r");
+    a.wait_bar("* 1");
+    a.keys("printf '\\033]7717;state=done\\007'\r");
+    a.wait_bar("+ 1");
+}

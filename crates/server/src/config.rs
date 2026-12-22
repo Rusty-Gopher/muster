@@ -208,6 +208,7 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
+    pub ascii_marks: bool,
     pub accent: Color,
     pub accent_fg: Color,
     pub bar_fg: Color,
@@ -260,6 +261,7 @@ impl Default for Config {
                 .filter_map(|(a, _, k, _)| Some((keys::parse(k)?, *a)))
                 .collect(),
             theme: Theme {
+                ascii_marks: false,
                 accent: Color::Rgb(Rgb(122, 162, 247)),
                 accent_fg: Color::Rgb(Rgb(22, 24, 34)),
                 bar_fg: Color::Indexed(15),
@@ -584,7 +586,45 @@ impl Config {
                     }
                 }
                 ("theme", Value::Table(t)) => {
+                    // Apply the preset first so individual overrides are order-independent.
+                    if let Some(preset) = t.get("preset") {
+                        use Color::{Default as Native, Indexed as I};
+                        let theme = &mut c.theme;
+                        [
+                            theme.accent,
+                            theme.accent_fg,
+                            theme.bar_fg,
+                            theme.bar_bg,
+                            theme.dim,
+                        ] = match preset.as_str() {
+                            Some("dark") => [
+                                theme.accent,
+                                theme.accent_fg,
+                                theme.bar_fg,
+                                theme.bar_bg,
+                                theme.dim,
+                            ],
+                            Some("light") => [I(4), I(15), I(0), I(15), I(8)],
+                            Some("contrast") => [I(11), I(0), I(15), I(0), I(15)],
+                            Some("terminal") => [I(6), I(0), Native, Native, Native],
+                            _ => {
+                                return Err(bad(
+                                    "theme.preset",
+                                    "expected dark, light, contrast or terminal",
+                                ));
+                            }
+                        };
+                    }
                     for (k, v) in t {
+                        if k == "preset" {
+                            continue;
+                        }
+                        if k == "ascii_marks" {
+                            c.theme.ascii_marks = v.as_bool().ok_or_else(|| {
+                                bad("theme.ascii_marks", "expected true or false")
+                            })?;
+                            continue;
+                        }
                         let col = color(v).ok_or_else(|| {
                             bad(
                                 &format!("theme.{k}"),
@@ -670,6 +710,20 @@ mod tests {
         }
         assert_eq!((c.prefix, c.prefix_byte()), ('b', 2));
         assert_eq!(c.keys.len(), ACTIONS.len());
+    }
+
+    #[test]
+    fn ns_14_theme_override_and_rejection() {
+        for name in ["light", "dark", "contrast", "terminal"] {
+            let c = Config::parse(&format!(
+                "[theme]\naccent=3\npreset='{name}'\nascii_marks=true"
+            ))
+            .unwrap();
+            assert_eq!(c.theme.accent, Color::Indexed(3));
+            assert!(c.theme.ascii_marks);
+        }
+        assert!(Config::parse("[theme]\npreset='unknown'").is_err());
+        assert!(Config::parse("[theme]\nascii_marks=1").is_err());
     }
 
     #[test]
