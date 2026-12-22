@@ -2093,3 +2093,23 @@ fn ns_05_search_hidden_history_and_cancel() {
     a.wait_bar("copy:");
     a.wait_for("cross-pane-5042 here");
 }
+
+#[test]
+fn ns_10_waiting_first_on_a_short_screen() {
+    let s = server("ns10");
+    let mut a = attach(&s, hello(48, 8));
+    a.keys("printf '\\033]7717;state=working\\007'\r");
+    a.wait_bar("●");
+    a.prefix("c");
+    a.wait_bar(" 2 ");
+    a.keys("printf '\\033]7717;state=blocked\\007'\r");
+    a.wait_bar("!");
+    a.prefix("1");
+    a.prefix("g");
+    a.keys("@");
+    a.wait_for("Agents (2)");
+    a.wait_for("Blocked");
+    a.keys("\r");
+    a.settle();
+    assert!(list(&s).contains("2 shell [blocked] *"));
+}

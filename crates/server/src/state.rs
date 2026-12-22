@@ -1421,10 +1421,32 @@ impl State {
 
     /// Every pane as a line for the go-to picker, narrowed by a fuzzy filter (FR-25).
     pub fn goto_entries(&self, filter: &str) -> Vec<(String, (usize, usize, u64))> {
-        let mut out = Vec::new();
+        let agents = filter.strip_prefix('@');
+        let query = agents.unwrap_or(filter).trim();
+        let (token, rest) = query.split_once(' ').unwrap_or((query, ""));
+        let status = agents.and_then(|_| match token.to_ascii_lowercase().as_str() {
+            "blocked" => Some(Status::Blocked),
+            "working" => Some(Status::Working),
+            "done" => Some(Status::Done),
+            _ => None,
+        });
+        let mut groups = [Vec::new(), Vec::new(), Vec::new()];
         for (wi, w) in self.workspaces.iter().enumerate() {
             for (ti, t) in w.tabs.iter().enumerate() {
                 for p in &t.panes {
+                    let group = if agents.is_some() {
+                        if p.dead || status.is_some_and(|wanted| wanted != p.status) {
+                            continue;
+                        }
+                        match p.status {
+                            Status::Unknown => continue,
+                            Status::Blocked => 0,
+                            Status::Working => 1,
+                            Status::Done => 2,
+                        }
+                    } else {
+                        0
+                    };
                     let pane = match (&p.name, &p.host) {
                         (Some(n), _) => n.clone(),
                         (None, Some(h)) => h.clone(),
@@ -1436,27 +1458,27 @@ impl State {
                     } else {
                         format!("{} / {} {}", w.name, ti + 1, t.label())
                     };
-                    let filter = if let Some(q) = filter.strip_prefix('@') {
-                        if p.status == Status::Unknown {
-                            continue;
-                        }
-                        q
-                    } else {
-                        filter
-                    };
+                    if agents.is_some()
+                        && !fuzzy(if status.is_some() { rest.trim() } else { query }, &line)
+                    {
+                        continue;
+                    }
                     let line = if p.status == Status::Unknown {
                         line
                     } else {
                         let age = p.status_since.elapsed().as_secs();
                         format!("[{:?} {}m{:02}s] {line}", p.status, age / 60, age % 60)
                     };
-                    if fuzzy(filter, &line) {
-                        out.push((line, (wi, ti, p.id)));
+                    if agents.is_some() || fuzzy(filter, &line) {
+                        groups[group].push((line, (wi, ti, p.id)));
                     }
                 }
             }
         }
-        out
+        let [mut first, working, done] = groups;
+        first.extend(working);
+        first.extend(done);
+        first
     }
 
     fn go(&mut self, wi: usize, ti: usize, id: u64) {
@@ -2343,6 +2365,17 @@ mod tests {
         s.workspaces[0].tabs[0].panes[0].status = Status::Blocked;
         assert!(s.goto_entries("@blocked")[0].0.contains("Blocked"));
         assert!(s.goto_entries("@done").is_empty());
+        s.workspaces[0].name = "done".into();
+        assert!(s.goto_entries("@done").is_empty());
+        let (mut second, _rx) = pane(2, b"");
+        second.status = Status::Working;
+        second.name = Some("blocked".into());
+        s.workspaces[0].tabs.insert(0, Tab::new(second));
+        assert_eq!(s.goto_entries("@")[0].1.2, 1);
+        assert_eq!(s.goto_entries("@blocked").len(), 1);
+        assert_eq!(s.goto_entries("@working blk")[0].1.2, 2);
+        s.workspaces[0].tabs[0].panes[0].dead = true;
+        assert_eq!(s.goto_entries("@").len(), 1);
     }
     #[test]
     fn fr_25_fuzzy_matches_letters_in_order() {

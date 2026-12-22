@@ -628,22 +628,26 @@ pub fn compose(s: &State) -> Screen {
                     .map(|(text, _)| text)
                     .collect()
             };
-            let body: Vec<(String, bool)> = entries
+            let agents = filter.starts_with('@');
+            let title = if agents {
+                format!("Agents ({})  {filter}", entries.len())
+            } else {
+                format!("go to: {filter}")
+            };
+            let mut body: Vec<(String, bool)> = entries
                 .into_iter()
                 .enumerate()
                 .skip(sel.saturating_sub(rows.saturating_sub(5)))
                 .take(rows.saturating_sub(4).max(1))
                 .map(|(i, line)| (line, i == *sel))
                 .collect();
-            overlay(
-                &mut lines,
-                x0,
-                cols,
-                rows,
-                &format!("go to: {filter}"),
-                &body,
-                s,
-            );
+            if agents && body.is_empty() {
+                body.push(("No matching agent status".into(), false));
+            }
+            if rows >= 5 {
+                body.push(("Up/Down select   Enter open   Esc close".into(), false));
+            }
+            overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }
         Ui::Hosts { all, filter, sel } => {
             let body: Vec<(String, bool)> = all
