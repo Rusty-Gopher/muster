@@ -22,6 +22,7 @@ Usage:
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
+  muster setup codex   preview and optionally install Codex status hooks
   muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
   muster kill-server   stop the server and every pane
   muster --version
@@ -248,7 +249,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             };
         }
-        ["setup", "claude"] => setup::claude(&mut std::io::stdin().lock(), &mut std::io::stdout()),
+        ["setup", agent @ ("codex" | "claude")] => setup::install(*agent=="codex", &mut std::io::stdin().lock(), &mut std::io::stdout()),
         ["kill-server"] => sock(session)
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))
             .and_then(|mut s| {

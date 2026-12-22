@@ -35,3 +35,10 @@ agents no API to control other tabs. They still share your Linux account.
 
 In Termux or another SSH client, run `ssh -t user@host muster`.
 You take over the session from your desktop. Detach to keep it running.
+
+## Agent status
+
+Run `muster setup codex` or `muster setup claude` to preview optional hooks.
+Confirm to install, then restart the agent. Review Codex hooks with `/hooks`.
+Status marks reflect events reported by the pane. They can be stale or spoofed.
+They never grant permission or approve a command.

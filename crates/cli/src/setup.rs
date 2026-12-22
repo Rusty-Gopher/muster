@@ -18,7 +18,7 @@ const EVENTS: &[(&str, &str)] = &[
 ];
 
 pub const SCRIPT: &str = r#"#!/bin/sh
-# Tells muster what this Claude Code session is doing. Does nothing outside muster.
+# Tells muster what this agent session is doing. Does nothing outside muster.
 [ -n "$MUSTER" ] || exit 0
 p=$PPID
 while [ "${p:-0}" -gt 1 ]; do
@@ -42,7 +42,10 @@ fn home() -> Result<PathBuf, String> {
 }
 
 fn command(script: &Path, state: &str) -> String {
-    format!("sh '{}' {state}", script.display())
+    format!(
+        "sh '{}' {state}",
+        script.to_string_lossy().replace('\'', "'\\''")
+    )
 }
 
 fn has_command(group: &Value, cmd: &str) -> bool {
@@ -63,7 +66,16 @@ fn has_command(group: &Value, cmd: &str) -> bool {
 }
 
 /// Adds muster's hooks to the settings. Returns false when they were all there already.
-pub fn add_hooks(settings: &mut Value, script: &Path) -> Result<bool, String> {
+const CODEX: &[(&str, &str)] = &[
+    ("SessionStart", "unknown"),
+    ("UserPromptSubmit", "working"),
+    ("PermissionRequest", "blocked"),
+    ("PostToolUse", "working"),
+    ("Stop", "done"),
+    ("Interrupt", "unknown"),
+    ("SessionEnd", "unknown"),
+];
+fn add_hooks(events: &[(&str, &str)], settings: &mut Value, script: &Path) -> Result<bool, String> {
     let Value::Object(root) = settings else {
         return Err("settings.json is not an object".into());
     };
@@ -74,7 +86,7 @@ pub fn add_hooks(settings: &mut Value, script: &Path) -> Result<bool, String> {
         return Err("\"hooks\" in settings.json is not an object".into());
     };
     let mut changed = false;
-    for (event, state) in EVENTS {
+    for (event, state) in events {
         if !hooks.iter().any(|(k, _)| k == event) {
             hooks.push((event.to_string(), Value::Array(Vec::new())));
         }
@@ -157,18 +169,30 @@ fn save(path: &Path, text: &str, mode: u32) -> Result<(), String> {
     write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, String> {
+pub fn install(
+    codex: bool,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> Result<String, String> {
     let home = home()?;
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
-    let script = config.join("muster").join("claude-status.sh");
-    let claude_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".claude"));
-    let settings_path = claude_dir.join("settings.json");
+    let script = config.join("muster").join(if codex {
+        "codex-status.sh"
+    } else {
+        "claude-status.sh"
+    });
+    let dir = std::env::var_os(if codex {
+        "CODEX_HOME"
+    } else {
+        "CLAUDE_CONFIG_DIR"
+    })
+    .map(PathBuf::from)
+    .filter(|p| p.is_absolute())
+    .unwrap_or_else(|| home.join(if codex { ".codex" } else { ".claude" }));
+    let settings_path = dir.join(if codex { "hooks.json" } else { "settings.json" });
     if std::fs::symlink_metadata(&settings_path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!(
             "{} is a symbolic link; add the hooks to the file it points to",
@@ -185,10 +209,15 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
     } else {
         json::parse(&old).map_err(|e| format!("{}: {e}", settings_path.display()))?
     };
-    let hooks_changed = add_hooks(&mut settings, &script)?;
+    let hooks_changed = add_hooks(if codex { CODEX } else { EVENTS }, &mut settings, &script)?;
     let script_changed = std::fs::read_to_string(&script).map_or(true, |t| t != SCRIPT);
     if !hooks_changed && !script_changed {
-        return Ok("Claude Code is already set up for muster.".into());
+        return Ok(if codex {
+            "Codex is already set up for muster."
+        } else {
+            "Claude Code is already set up for muster."
+        }
+        .into());
     }
     let new = json::pretty(&settings);
     let w =
@@ -204,7 +233,15 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
         )?;
         w(out, "\n")?;
     }
-    if hooks_changed {
+    if codex && hooks_changed {
+        w(
+            out,
+            &format!("Add status hooks in {}\n", settings_path.display()),
+        )?;
+        for (event, state) in CODEX {
+            w(out, &format!("{event} -> {}\n", command(&script, state)))?;
+        }
+    } else if hooks_changed {
         w(
             out,
             &format!(
@@ -240,6 +277,9 @@ pub fn claude(input: &mut dyn BufRead, out: &mut dyn Write) -> Result<String, St
         }
         save(&settings_path, &new, 0o600)?;
     }
+    if codex {
+        return Ok("Restart Codex and review the new hooks with /hooks.".into());
+    }
     Ok("Done. Restart Claude Code sessions to pick up the hooks.".into())
 }
 
@@ -248,10 +288,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ns_01_codex_preserves_existing_hooks() {
+        let mut v = json::parse(r#"{"hooks":{"Stop":[{"other":true}]}}"#).unwrap();
+        let path = Path::new("/tmp/a'b");
+        assert_eq!(add_hooks(CODEX, &mut v, path), Ok(true));
+        assert_eq!(add_hooks(CODEX, &mut v, path), Ok(false));
+        let result = json::pretty(&v);
+        assert!(
+            result.contains("other")
+                && result.contains("PermissionRequest")
+                && !result.contains("Notification")
+        );
+        assert!(add_hooks(CODEX, &mut json::parse("[]").unwrap(), path).is_err());
+    }
+    #[test]
     fn fr_16_hooks_are_added_once_and_other_settings_are_kept() {
         let mut v = json::parse("{\"model\": \"x\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"mine\"}]}]}}").unwrap();
         let script = Path::new("/home/u/.config/muster/claude-status.sh");
-        assert_eq!(add_hooks(&mut v, script), Ok(true));
+        assert_eq!(add_hooks(EVENTS, &mut v, script), Ok(true));
         let text = json::pretty(&v);
         assert!(text.contains("\"model\": \"x\"") && text.contains("\"command\": \"mine\""));
         for (event, state) in EVENTS {
@@ -262,7 +316,7 @@ mod tests {
                 EVENTS.iter().filter(|(_, s)| s == state).count()
             );
         }
-        assert_eq!(add_hooks(&mut v, script), Ok(false));
+        assert_eq!(add_hooks(EVENTS, &mut v, script), Ok(false));
         assert_eq!(json::pretty(&v), text);
     }
 
@@ -287,7 +341,7 @@ mod tests {
         let script = Path::new("/s");
         for bad in ["[]", "{\"hooks\": 1}", "{\"hooks\": {\"Stop\": {}}}"] {
             assert!(
-                add_hooks(&mut json::parse(bad).unwrap(), script).is_err(),
+                add_hooks(EVENTS, &mut json::parse(bad).unwrap(), script).is_err(),
                 "{bad}"
             );
         }
