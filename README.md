@@ -51,3 +51,8 @@ Use `MUSTER_NOTIFY=1 muster` on a local desktop to add generic notifications
 to background permission bells. Requires /usr/bin/notify-send and /usr/bin/timeout.
 Alerts are limited to one every ten seconds. The terminal bell still works
 without either helper. Set `bell = false` to silence both.
+
+Run `muster git` in a trusted working directory to see the branch and
+number of changed Git status entries. Untracked directories count once.
+Submodules are excluded. This runs only on demand and uses system Git
+and GNU timeout. Git can use configured content filters.

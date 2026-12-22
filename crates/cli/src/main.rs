@@ -2,6 +2,7 @@
 
 mod doctor;
 mod json;
+mod project;
 mod setup;
 
 use muster_proto::{ClientMsg, ServerMsg, read_body, session_socket, valid_name};
@@ -19,6 +20,7 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster git          show branch and changed entry count
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
@@ -239,6 +241,7 @@ fn main() -> ExitCode {
             Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
         }
         ["open", name] if !name.starts_with('-') => open(session, name),
+        ["git"] => project::status(),
         ["ls"] => list(session),
         ["doctor"] => {
             let report = doctor::run(session);
