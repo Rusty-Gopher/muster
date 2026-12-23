@@ -11,7 +11,7 @@ rust-version = "1.97"
 
 [workspace.dependencies]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
-rustix = { version = "1.1", features = ["process", "termios", "pty", "net", "fs", "stdio", "event"] }
+rustix = { version = "1.1", features = ["process", "termios", "pty", "net", "fs", "stdio", "event", "param"] }
 muster-proto = { path = "crates/proto", version = "0.3.0" }
 muster-term = { path = "crates/term", version = "0.3.0" }
 muster-server = { path = "crates/server", version = "0.3.0" }

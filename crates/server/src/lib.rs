@@ -198,6 +198,20 @@ pub fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
     peer_uid == own_uid && own_uid != 0
 }
 
+// Linux stat fields relative to state (field 3). The process name can contain ')'.
+fn usage(pid: u32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = stat
+        .rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let n = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    let cpu = (n(11)? + n(12)?) as f64 / rustix::param::clock_ticks_per_second() as f64;
+    let rss = n(21)? * rustix::param::page_size() as u64 / 1048576;
+    Some(format!("PID {pid}   CPU {cpu:.2}s   RSS {rss} MiB"))
+}
+
 fn parent_of(pid: u32) -> Option<u32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat.rsplit_once(')')?
@@ -977,6 +991,17 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                         .is_some_and(|c| clipboard::open(c, &g.state.env, url));
                     if !started {
                         g.state.message = Some("no program to open links; install xdg-utils or set opener in the config".into());
+                    }
+                }
+                Effect::Inspect(id, pid) => {
+                    let msg = usage(pid).unwrap_or_else(|| "process unavailable".into());
+                    let mut g = sh.lock();
+                    if g.state
+                        .focused()
+                        .is_some_and(|p| p.id == id && p.foreground() == Some(pid))
+                    {
+                        g.state.message = Some(msg);
+                        g.dirty = true;
                     }
                 }
                 Effect::PickHost => {

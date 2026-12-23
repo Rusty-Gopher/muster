@@ -318,6 +318,38 @@ pub fn compose(s: &State) -> Screen {
             .find(|(id, _)| *id == tab.focus)
             .map(|(_, r)| *r)
             .unwrap_or_default();
+        if tab.zoom && tab.floating && focus.x > area.x && focus.y > area.y {
+            let (x, y, w, h) = (
+                focus.x as usize,
+                focus.y as usize,
+                focus.w as usize,
+                focus.h as usize,
+            );
+            let edge = "─".repeat(w);
+            for (row, left, right) in [(y - 1, "╭", "╮"), (y + h, "╰", "╯")] {
+                put(
+                    &mut lines[row],
+                    x - 1,
+                    &format!("{left}{edge}{right}"),
+                    t.accent,
+                    t.bar_bg,
+                    0,
+                );
+            }
+            for row in &mut lines[y..y + h] {
+                for col in [x - 1, x + w] {
+                    put(row, col, "│", t.accent, t.bar_bg, 0);
+                }
+            }
+            put(
+                &mut lines[y - 1],
+                x + 1,
+                " Floating pane ",
+                t.accent,
+                t.bar_bg,
+                attr::BOLD,
+            );
+        }
         for b in &borders {
             for i in 0..b.len as usize {
                 let (x, y) = if b.upright {

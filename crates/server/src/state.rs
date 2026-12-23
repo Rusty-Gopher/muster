@@ -92,11 +92,16 @@ impl PaneRt {
         }
     }
 
+    pub(crate) fn foreground(&self) -> Option<u32> {
+        tcgetpgrp(&self.master)
+            .ok()
+            .map(|p| p.as_raw_nonzero().get() as u32)
+            .filter(|&p| p > 1)
+    }
+
     /// Working directory of whatever runs in the foreground (TR-8).
     pub(crate) fn cwd(&self) -> Option<PathBuf> {
-        let front = tcgetpgrp(&self.master)
-            .ok()
-            .map(|p| p.as_raw_nonzero().get() as u32);
+        let front = self.foreground();
         [front, Some(self.pid)]
             .into_iter()
             .flatten()
@@ -111,6 +116,7 @@ pub struct Tab {
     pub tree: Node,
     pub focus: u64,
     pub zoom: bool,
+    pub floating: bool,
 }
 
 /// Shells set titles like `user@host: ~/src/app`; the last folder is what tells tabs apart.
@@ -140,6 +146,7 @@ impl Tab {
             focus: pane.id,
             panes: vec![pane],
             zoom: false,
+            floating: false,
         }
     }
 
@@ -191,7 +198,18 @@ impl Tab {
     pub fn place(&self, area: Rect) -> (Vec<(u64, Rect)>, Vec<Border>) {
         let (mut panes, mut borders) = (Vec::new(), Vec::new());
         if self.zoom {
-            panes.push((self.focus, area));
+            let rect = if self.floating && area.w >= 32 && area.h >= 10 {
+                let (dx, dy) = (area.w / 10, area.h / 8);
+                Rect {
+                    x: area.x + dx,
+                    y: area.y + dy,
+                    w: area.w - 2 * dx,
+                    h: area.h - 2 * dy,
+                }
+            } else {
+                area
+            };
+            panes.push((self.focus, rect));
         } else {
             self.tree.place(area, &mut panes, &mut borders);
         }
@@ -344,6 +362,7 @@ pub enum Effect {
     OpenLink(String),
     /// Read the SSH config, then call `show_hosts`.
     PickHost,
+    Inspect(u64, u32),
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -1756,9 +1775,20 @@ impl State {
                     p.hang_up();
                 }
             }
-            Action::Zoom => {
+            Action::Inspect => {
+                if let Some(p) = self.focused()
+                    && let Some(pid) = p.foreground()
+                {
+                    fx.push(Effect::Inspect(p.id, pid));
+                } else {
+                    self.message = Some("foreground process unavailable".into());
+                }
+            }
+            Action::Zoom | Action::Float => {
                 let t = &mut self.workspaces[wi].tabs[active];
-                t.zoom = !t.zoom && t.panes.len() > 1;
+                let floating = action == Action::Float;
+                t.zoom = (!t.zoom || t.floating != floating) && (floating || t.panes.len() > 1);
+                t.floating = floating && t.zoom;
                 self.relayout();
             }
             Action::ResizeMode => {

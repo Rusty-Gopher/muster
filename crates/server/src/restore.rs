@@ -162,6 +162,7 @@ pub fn spawn_tab(st: &State, spec: &TabSpec, dormant: bool, spawn: Spawn) -> std
         focus: panes[focus].id,
         panes,
         zoom: false,
+        floating: false,
     })
 }
 

@@ -2235,3 +2235,22 @@ fn ns_17_18_git_views_leave_the_shell_usable() {
     a.settle();
     assert_eq!(a.value("git diff --cached --name-only"), "sample");
 }
+
+#[test]
+fn ns_19_20_float_inspect_and_restore() {
+    let s = server("ns19");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("v");
+    a.wait_for("│");
+    let pid = a.value("echo $$");
+    a.prefix("f");
+    a.wait_for("Floating pane");
+    assert_eq!(a.value("stty size"), "23 80");
+    a.prefix("i");
+    a.wait_bar(&format!("PID {pid}"));
+    a.wait_bar("RSS");
+    a.prefix("f");
+    a.settle();
+    assert_eq!(a.value("stty size"), "29 50");
+    assert_eq!(a.value("echo $$"), pid);
+}
