@@ -185,3 +185,19 @@ fn ns_08_diff_drops_escape_sequences() {
         "+]52;c;evil\n-test"
     );
 }
+
+pub fn pick() -> Result<String, String> {
+    let list = worktrees(None)?;
+    let rows: Vec<_> = list.lines().collect();
+    if let Some(i) = muster_client::view::browse(&rows, false)? {
+        // Re-read the registry after dismissal. Never execute a displayed string.
+        return worktrees(Some(rows[i]));
+    }
+    Ok(String::new())
+}
+
+pub fn view(staged: bool) -> Result<String, String> {
+    let text = review(staged)?;
+    muster_client::view::browse(&text.lines().collect::<Vec<_>>(), true)?;
+    Ok(String::new())
+}

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod render;
+pub mod view;
 
 use muster_proto::{ClientMsg, Hello, MAX_COLS, MAX_ROWS, Rgb, ServerMsg, VERSION, read_body};
 use render::Renderer;

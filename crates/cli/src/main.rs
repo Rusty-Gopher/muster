@@ -22,8 +22,8 @@ Usage:
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
   muster git          show branch and changed entry count
-  muster review [--staged]   show local tracked changes
-  muster worktree list | open PATH   list roots or start a shell in one
+  muster review [--staged] [--view]   show local tracked changes
+  muster worktree list | pick | open PATH   list roots or start a shell in one
   muster worktree new BRANCH PATH   create a new branch and worktree
   muster restore       preview the saved layout without launching it
   muster resume codex|claude [UUID]   resume an agent in this directory
@@ -297,6 +297,9 @@ fn main() -> ExitCode {
         ["git"] => project::status(),
         ["review"] => project::review(false),
         ["review", "--staged"] => project::review(true),
+        ["review","--view"]=>project::view(false),
+        ["review","--staged","--view"] | ["review","--view","--staged"]=>project::view(true),
+        ["worktree","pick"]=>project::pick(),
         ["worktree", "list"] => project::worktrees(None),
         ["worktree", "new", branch, path] => project::create(branch,path),
         ["worktree", "open", path] => project::worktrees(Some(path)),

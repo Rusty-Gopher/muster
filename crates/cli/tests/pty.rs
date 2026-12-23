@@ -2207,3 +2207,31 @@ fn ns_16_template_preview_and_launch() {
     a.wait_for("│");
     assert!(list(&s).contains("demo (current)"));
 }
+
+#[test]
+fn ns_17_18_git_views_leave_the_shell_usable() {
+    let s = server("ns17");
+    let mut a = attach(&s, hello(100, 24));
+    let bin = env!("CARGO_BIN_EXE_muster");
+    a.keys(&format!("cd '{}' && git init -q && echo hello > sample && git add sample && echo world >> sample && '{bin}' worktree pick\r",s.dir.display()));
+    a.wait_for("Worktrees  1/1");
+    a.keys("\r");
+    a.settle();
+    assert_eq!(a.value("pwd"), s.dir.display().to_string());
+    a.keys("exit\r");
+    a.settle();
+    a.keys(&format!("'{bin}' worktree pick\r"));
+    a.wait_for("Worktrees  1/1");
+    a.keys("q");
+    a.settle();
+    a.keys(&format!("'{bin}' review --view\r"));
+    a.wait_for("+world");
+    a.keys("nq");
+    a.settle();
+    assert_eq!(a.value("cat sample | tail -1"), "world");
+    a.keys(&format!("'{bin}' review --staged --view\r"));
+    a.wait_for("+hello");
+    a.keys("q");
+    a.settle();
+    assert_eq!(a.value("git diff --cached --name-only"), "sample");
+}
