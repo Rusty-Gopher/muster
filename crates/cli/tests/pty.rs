@@ -589,7 +589,9 @@ fn sr_21_config_writable_by_group_is_ignored() {
     let mut a = attach(&s, hello(100, 30));
     a.wait_bar("config ignored");
     a.prefix("t");
-    a.wait_bar("t is not bound");
+    a.wait_for("Dark (Mint) *");
+    a.keys("j\r");
+    a.wait_bar("theme not saved");
     assert!(a.text().contains('│'));
 }
 
@@ -2339,4 +2341,48 @@ fn ns_23_back_forward_and_closed_panes() {
     a.prefix("{");
     a.settle();
     assert_eq!(a.value("echo $$"), first);
+}
+
+#[test]
+fn theme_picker_cancels_then_saves_only_the_preset() {
+    let original = "mouse = false\n[theme]\npreset = 'light' # keep\naccent = 11\n";
+    let s = server_with("themes", original);
+    let path = s.dir.join("muster/config.toml");
+    let mut a = attach(&s, hello(100, 24));
+    a.prefix("t");
+    a.wait_for("Light *");
+    a.keys("\x1b[B\x1b");
+    a.settle();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    a.prefix("t");
+    a.wait_for("Light *");
+    a.keys("\x1b[B\r");
+    a.wait_bar("theme saved: contrast");
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        original.replace("'light'", "\"contrast\"")
+    );
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("t");
+    a.wait_for("High Contrast *");
+}
+
+#[test]
+fn theme_picker_creates_missing_config_and_rejects_bad_edits() {
+    let s = server("theme-create");
+    let path = s.dir.join("muster/config.toml");
+    std::fs::remove_file(&path).unwrap();
+    let mut a = attach(&s, hello(100, 24));
+    a.prefix("t");
+    a.wait_for("Dark (Mint) *");
+    a.keys("k\r");
+    a.wait_bar("theme saved: terminal");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("terminal"));
+    write_config(&s.dir, "[broken");
+    a.prefix("t");
+    a.wait_for("Terminal *");
+    a.keys("j\r");
+    a.wait_bar("theme not saved");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
 }

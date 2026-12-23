@@ -5,7 +5,7 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 [Install](#install) · [Agent status](#agent-status) · [Search and commands](#search-and-commands) · [Git](#git) · [Recovery](#recovery)
 
-**New in v0.5.0** · [Workspace appearance and agent sidebar](#appearance) · [Split workspace templates](#project-workspaces) · [Worktree picker and diff viewer](#git)
+**New in v0.6.0** · [Live theme picker](#appearance) · [Split workspace templates](#project-workspaces) · [Worktree picker and diff viewer](#git)
 
 ![Muster 0.5 tour showing split panes, floating view, process inspection, pane history, sample agent states, search and production SSH filtering](assets/tui-tour.gif)
 
@@ -160,6 +160,12 @@ span wrapped rows and can expire as output scrolls away. Closing panes,
 tabs, or workspaces and approving clipboard requests require their explicit shortcuts.
 
 ## Appearance
+
+Press **Ctrl+B** then lowercase **t** to choose a theme. Preview with ↑ and ↓
+or j and k. The star marks the saved preset. Enter saves the selection to
+`config.toml` and Esc cancels. Custom colors still take precedence.
+Uppercase **T** renames a tab. If you already use `t` for another action,
+bind `theme_picker` to a free key in `[keys]`.
 
 The default dark theme uses mint for focus and amber for waiting panes.
 On the left, **›** marks the current workspace. When space permits, the

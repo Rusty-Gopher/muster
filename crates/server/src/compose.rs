@@ -47,7 +47,7 @@ fn overlay(
     body: &[(String, bool)],
     s: &State,
 ) {
-    let t = &s.config.theme;
+    let t = s.theme();
     let width = body
         .iter()
         .map(|(l, _)| l.chars().count())
@@ -182,7 +182,7 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
         .enumerate()
         .map(|(ti, tab)| {
             let state = mark(tab, ti == ws.active).map_or(String::new(), |(ch, _)| {
-                format!("{} ", display_mark(ch, s.config.theme.ascii_marks))
+                format!("{} ", display_mark(ch, s.theme().ascii_marks))
             });
             let prod = match tab.host().map(|h| s.config.host(h)) {
                 Some(st) if st.production => "PROD ",
@@ -299,7 +299,7 @@ pub fn compose(s: &State) -> Screen {
     let (w, h) = (s.size.0.max(1) as usize, s.size.1.max(1) as usize);
     let area = s.area();
     let (x0, cols, rows) = (area.x as usize, area.w as usize, area.h as usize);
-    let t = &s.config.theme;
+    let t = s.theme();
     let mut lines = vec![vec![Cell::default(); w]; h];
     let mut screen = Screen {
         lines: Vec::new(),
@@ -786,6 +786,28 @@ pub fn compose(s: &State) -> Screen {
                 body.push(("No matching keys".into(), false));
             }
             overlay(&mut lines, x0, cols, rows, &title, &body, s);
+        }
+        Ui::ThemePicker(sel) => {
+            let capacity = rows.saturating_sub(2).max(1);
+            let body: Vec<_> = ["Dark (Mint)", "Light", "High Contrast", "Terminal"]
+                .iter()
+                .enumerate()
+                .skip(sel.saturating_sub(capacity - 1))
+                .take(capacity)
+                .map(|(i, name)| {
+                    let mark = if i == s.config.preset { " *" } else { "" };
+                    (format!("{name}{mark}"), i == *sel)
+                })
+                .collect();
+            overlay(
+                &mut lines,
+                x0,
+                cols,
+                rows,
+                "Theme  Up/Down preview  Enter save  Esc cancel",
+                &body,
+                s,
+            );
         }
         Ui::Picker(sel) => {
             let body: Vec<(String, bool)> = s

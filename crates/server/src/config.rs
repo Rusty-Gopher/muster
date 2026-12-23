@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const MAX_SPEC_TABS: usize = 64;
-const MAX_OWN_FILE: u64 = 1 << 20;
+pub(crate) const MAX_OWN_FILE: u64 = 1 << 20;
 const MAX_SPEC_SPACES: usize = 32;
 
 /// One tab in a workspace file or in the saved layout (FR-3, FR-20).
@@ -33,6 +33,7 @@ pub enum Action {
     CopyMode,
     AcceptClipboard,
     Help,
+    ThemePicker,
     WorkspacePicker,
     NewWorkspace,
     RenameWorkspace,
@@ -91,6 +92,7 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
         "}",
         "go forward in pane history",
     ),
+    (Action::ThemePicker, "theme_picker", "t", "choose theme"),
     (Action::Help, "help", "?", "show this help"),
     (Action::Detach, "detach", "q", "detach; panes keep running"),
     (Action::NewTab, "new_tab", "c", "new tab"),
@@ -252,7 +254,8 @@ pub struct Config {
     pub sidebar: bool,
     pub sidebar_width: u16,
     pub keys: Vec<(Key, Action)>,
-    pub theme: Theme,
+    pub preset: usize,
+    pub themes: [Theme; PRESETS.len()],
     /// Program and arguments that take the text to copy on stdin.
     pub clipboard: Option<Vec<String>>,
     /// Program and arguments that open a web link given as the last argument.
@@ -272,6 +275,38 @@ pub struct HostStyle {
     pub clipboard: bool,
 }
 
+pub const PRESETS: [&str; 4] = ["dark", "light", "contrast", "terminal"];
+
+fn palettes() -> [Theme; PRESETS.len()] {
+    use Color::{Default as Native, Indexed as I};
+    let palette =
+        |[accent, accent_fg, bar_fg, bar_bg, dim, sidebar_bg, waiting]: [Color; 7]| Theme {
+            ascii_marks: false,
+            accent,
+            accent_fg,
+            bar_fg,
+            bar_bg,
+            dim,
+            sidebar_bg,
+            waiting,
+        };
+    [
+        Theme {
+            ascii_marks: false,
+            accent: Color::Rgb(Rgb(98, 222, 197)),
+            accent_fg: Color::Rgb(Rgb(16, 21, 29)),
+            bar_fg: Color::Rgb(Rgb(217, 225, 235)),
+            bar_bg: Color::Rgb(Rgb(28, 37, 50)),
+            dim: Color::Rgb(Rgb(154, 170, 189)),
+            sidebar_bg: Color::Rgb(Rgb(21, 29, 40)),
+            waiting: Color::Rgb(Rgb(255, 208, 128)),
+        },
+        palette([I(4), I(15), I(0), I(15), I(8), I(15), I(1)]),
+        palette([I(11), I(0), I(15), I(0), I(15), I(0), I(11)]),
+        palette([I(6), I(0), Native, Native, Native, Native, Native]),
+    ]
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
@@ -286,16 +321,8 @@ impl Default for Config {
                 .iter()
                 .filter_map(|(a, _, k, _)| Some((keys::parse(k)?, *a)))
                 .collect(),
-            theme: Theme {
-                ascii_marks: false,
-                accent: Color::Rgb(Rgb(98, 222, 197)),
-                accent_fg: Color::Rgb(Rgb(16, 21, 29)),
-                bar_fg: Color::Rgb(Rgb(217, 225, 235)),
-                bar_bg: Color::Rgb(Rgb(28, 37, 50)),
-                dim: Color::Rgb(Rgb(154, 170, 189)),
-                sidebar_bg: Color::Rgb(Rgb(21, 29, 40)),
-                waiting: Color::Rgb(Rgb(255, 208, 128)),
-            },
+            preset: 0,
+            themes: palettes(),
             clipboard: None,
             opener: None,
             ssh: None,
@@ -633,66 +660,42 @@ impl Config {
                     }
                 }
                 ("theme", Value::Table(t)) => {
-                    // Apply the preset first so individual overrides are order-independent.
                     if let Some(preset) = t.get("preset") {
-                        use Color::{Default as Native, Indexed as I};
-                        let theme = &mut c.theme;
-                        [
-                            theme.accent,
-                            theme.accent_fg,
-                            theme.bar_fg,
-                            theme.bar_bg,
-                            theme.dim,
-                            theme.sidebar_bg,
-                            theme.waiting,
-                        ] = match preset.as_str() {
-                            Some("dark") => [
-                                theme.accent,
-                                theme.accent_fg,
-                                theme.bar_fg,
-                                theme.bar_bg,
-                                theme.dim,
-                                theme.sidebar_bg,
-                                theme.waiting,
-                            ],
-                            Some("light") => [I(4), I(15), I(0), I(15), I(8), I(15), I(1)],
-                            Some("contrast") => [I(11), I(0), I(15), I(0), I(15), I(0), I(11)],
-                            Some("terminal") => {
-                                [I(6), I(0), Native, Native, Native, Native, Native]
-                            }
-                            _ => {
-                                return Err(bad(
-                                    "theme.preset",
-                                    "expected dark, light, contrast or terminal",
-                                ));
-                            }
-                        };
-                    }
-                    for (k, v) in t {
-                        if k == "preset" {
-                            continue;
-                        }
-                        if k == "ascii_marks" {
-                            c.theme.ascii_marks = v.as_bool().ok_or_else(|| {
-                                bad("theme.ascii_marks", "expected true or false")
+                        c.preset = PRESETS
+                            .iter()
+                            .position(|name| Some(*name) == preset.as_str())
+                            .ok_or_else(|| {
+                                bad("theme.preset", "expected dark, light, contrast or terminal")
                             })?;
-                            continue;
-                        }
-                        let col = color(v).ok_or_else(|| {
-                            bad(
-                                &format!("theme.{k}"),
-                                "must be \"#rrggbb\", \"default\" or 0 to 255",
-                            )
-                        })?;
-                        match k.as_str() {
-                            "accent" => c.theme.accent = col,
-                            "accent_fg" => c.theme.accent_fg = col,
-                            "bar_fg" => c.theme.bar_fg = col,
-                            "bar_bg" => c.theme.bar_bg = col,
-                            "dim" => c.theme.dim = col,
-                            "sidebar_bg" => c.theme.sidebar_bg = col,
-                            "waiting" => c.theme.waiting = col,
-                            _ => return Err(bad(&format!("theme.{k}"), "unknown key")),
+                    }
+                    // Explicit overrides also apply during live preview.
+                    for theme in &mut c.themes {
+                        for (k, v) in t {
+                            if k == "preset" {
+                                continue;
+                            }
+                            if k == "ascii_marks" {
+                                theme.ascii_marks = v.as_bool().ok_or_else(|| {
+                                    bad("theme.ascii_marks", "expected true or false")
+                                })?;
+                                continue;
+                            }
+                            let col = color(v).ok_or_else(|| {
+                                bad(
+                                    &format!("theme.{k}"),
+                                    "must be \"#rrggbb\", \"default\" or 0 to 255",
+                                )
+                            })?;
+                            match k.as_str() {
+                                "accent" => theme.accent = col,
+                                "accent_fg" => theme.accent_fg = col,
+                                "bar_fg" => theme.bar_fg = col,
+                                "bar_bg" => theme.bar_bg = col,
+                                "dim" => theme.dim = col,
+                                "sidebar_bg" => theme.sidebar_bg = col,
+                                "waiting" => theme.waiting = col,
+                                _ => return Err(bad(&format!("theme.{k}"), "unknown key")),
+                            }
                         }
                     }
                 }
@@ -728,6 +731,7 @@ mod tests {
         let c = Config::default();
         let expect = [
             ('?', Action::Help),
+            ('t', Action::ThemePicker),
             ('q', Action::Detach),
             ('c', Action::NewTab),
             ('X', Action::CloseTab),
@@ -778,10 +782,10 @@ mod tests {
                 "[theme]\naccent=3\nsidebar_bg=2\nwaiting=5\npreset='{name}'\nascii_marks=true"
             ))
             .unwrap();
-            assert_eq!(c.theme.accent, Color::Indexed(3));
-            assert!(c.theme.ascii_marks);
-            assert_eq!(c.theme.waiting, Color::Indexed(5));
-            assert_eq!(c.theme.sidebar_bg, Color::Indexed(2));
+            assert_eq!(c.themes[c.preset].accent, Color::Indexed(3));
+            assert!(c.themes[c.preset].ascii_marks);
+            assert_eq!(c.themes[c.preset].waiting, Color::Indexed(5));
+            assert_eq!(c.themes[c.preset].sidebar_bg, Color::Indexed(2));
         }
         assert!(Config::parse("[theme]\npreset='unknown'").is_err());
         assert!(Config::parse("[theme]\nascii_marks=1").is_err());
@@ -795,7 +799,11 @@ mod tests {
             ('a', false, 500, false, 30)
         );
         assert_eq!(
-            (c.theme.accent, c.theme.dim, c.theme.bar_bg),
+            (
+                c.themes[c.preset].accent,
+                c.themes[c.preset].dim,
+                c.themes[c.preset].bar_bg
+            ),
             (
                 Color::Rgb(Rgb(255, 128, 0)),
                 Color::Indexed(8),

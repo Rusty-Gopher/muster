@@ -254,6 +254,57 @@ fn reap() {
     }
 }
 
+fn save_theme(uid: u32, preset: usize) -> Result<Config, String> {
+    let path = Config::path().ok_or("no config directory")?;
+    if path.is_symlink() {
+        return Err("config is a symlink, edit its target manually".into());
+    }
+    let old = config::read_own_or_missing(&path, uid)?;
+    let text = old.as_deref().unwrap_or_default();
+    Config::parse(text)?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    let item = &mut doc["theme"]["preset"];
+    let mut value = toml_edit::Value::from(config::PRESETS[preset]);
+    if let Some(previous) = item.as_value() {
+        *value.decor_mut() = previous.decor().clone();
+    }
+    *item = toml_edit::Item::Value(value);
+    let updated = doc.to_string();
+    if updated.len() as u64 > config::MAX_OWN_FILE {
+        return Err("config too large".into());
+    }
+    let parsed = Config::parse(&updated)?;
+    let dir = path.parent().ok_or("no config directory")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        file.write_all(updated.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        if path.is_symlink() || config::read_own_or_missing(&path, uid)? != old {
+            return Err("config changed while saving".into());
+        }
+        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        Ok(parsed)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
 fn load_config(uid: u32) -> Result<Config, String> {
     match Config::path() {
         Some(p) => Config::load(&p, uid),
@@ -971,6 +1022,20 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     break 'client;
                 }
                 Effect::Stop => sh.stop(),
+                Effect::SaveTheme(index) => {
+                    let result = save_theme(sh.uid, index);
+                    let mut g = sh.lock();
+                    g.state.message = Some(match result {
+                        Ok(config) => {
+                            g.state.config.preset = config.preset;
+                            g.state.config.themes = config.themes;
+                            format!("theme saved: {}", config::PRESETS[index])
+                        }
+                        Err(e) => format!("theme not saved: {e}"),
+                    });
+                    g.full = true;
+                    g.dirty = true;
+                }
                 Effect::Reload => {
                     let loaded = load_config(sh.uid);
                     let mut g = sh.lock();

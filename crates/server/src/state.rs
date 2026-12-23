@@ -287,6 +287,7 @@ pub enum Ui {
         offset: usize,
     },
     Picker(usize),
+    ThemePicker(usize),
     Copy,
     Resize,
     Hosts {
@@ -357,6 +358,7 @@ pub enum Effect {
     Detach,
     Stop,
     Reload,
+    SaveTheme(usize),
     Copy(String),
     EditScrollback,
     OpenLink(String),
@@ -421,6 +423,14 @@ impl State {
             selecting: false,
             drag_at: (0, 0),
         }
+    }
+
+    pub fn theme(&self) -> &crate::config::Theme {
+        let index = match self.ui {
+            Ui::ThemePicker(sel) => sel,
+            _ => self.config.preset,
+        };
+        &self.config.themes[index]
     }
 
     pub fn area(&self) -> Rect {
@@ -1115,6 +1125,18 @@ impl State {
                     _ => return,
                 }
                 self.ui = Ui::Help { query, offset };
+            }
+            Ui::ThemePicker(sel) => {
+                let count = crate::config::PRESETS.len();
+                match key {
+                    Key::Up | Key::Char('k') => {
+                        self.ui = Ui::ThemePicker((sel + count - 1) % count)
+                    }
+                    Key::Down | Key::Char('j') => self.ui = Ui::ThemePicker((sel + 1) % count),
+                    Key::Enter => fx.push(Effect::SaveTheme(sel)),
+                    Key::Esc => {}
+                    _ => self.ui = Ui::ThemePicker(sel),
+                }
             }
             Ui::Menu { x, y, items, sel } => {
                 let last = items.len().saturating_sub(1);
@@ -1816,6 +1838,7 @@ impl State {
         };
         match action {
             Action::Detach => fx.push(Effect::Detach),
+            Action::ThemePicker => self.ui = Ui::ThemePicker(self.config.preset),
             Action::ReloadConfig => fx.push(Effect::Reload),
             Action::Help => {
                 self.ui = Ui::Help {
@@ -2076,6 +2099,7 @@ impl State {
                 Ui::Prompt(Prompt::Search, _) => self.ui = Ui::Copy,
                 Ui::Prompt(..)
                 | Ui::Help { .. }
+                | Ui::ThemePicker(_)
                 | Ui::Picker(_)
                 | Ui::Hosts { .. }
                 | Ui::Matches { .. }
@@ -2522,7 +2546,7 @@ mod tests {
         waiting.status = Status::Blocked;
         waiting.name = Some("review".into());
         s.workspaces[0].tabs.push(Tab::new(waiting));
-        s.config.theme.ascii_marks = true;
+        s.config.themes[s.config.preset].ascii_marks = true;
         let screen = crate::compose::compose(&s);
         let row = |y: usize| {
             screen.lines[y]
@@ -2532,7 +2556,10 @@ mod tests {
                 .collect::<String>()
         };
         assert!(row(7).contains("! review"));
-        assert_eq!(screen.lines[7][1].fg, s.config.theme.waiting);
+        assert_eq!(
+            screen.lines[7][1].fg,
+            s.config.themes[s.config.preset].waiting
+        );
         assert!(row(8).contains("Needs input"));
         assert!(row(10).contains("* shell"));
         click(&mut s, 0, 4, 8);
@@ -2632,6 +2659,22 @@ mod tests {
         p.alive.store(true, Ordering::SeqCst);
         p.hang_up();
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn theme_preview_wraps_and_cancel_restores_the_original() {
+        let (mut s, _) = state(b"");
+        s.config = Config::parse("[theme]\naccent=11").unwrap();
+        let original = s.theme().clone();
+        let mut fx = Vec::new();
+        s.run(Action::ThemePicker, &mut no_spawn, &mut fx);
+        s.key(Key::Up, &mut no_spawn, &mut fx);
+        assert_eq!(s.theme(), &s.config.themes[3]);
+        assert_ne!(s.theme().bar_bg, original.bar_bg);
+        assert_eq!(s.theme().accent, original.accent);
+        s.key(Key::Esc, &mut no_spawn, &mut fx);
+        assert_eq!(s.theme(), &original);
+        assert!(fx.is_empty());
     }
 
     #[test]

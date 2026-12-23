@@ -4,7 +4,7 @@ members = ["crates/proto", "crates/term", "crates/server", "crates/client", "cra
 exclude = ["fuzz", "reference"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.97"
@@ -12,10 +12,10 @@ rust-version = "1.97"
 [workspace.dependencies]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 rustix = { version = "1.1", features = ["process", "termios", "pty", "net", "fs", "stdio", "event", "param"] }
-muster-proto = { path = "crates/proto", version = "0.5.0" }
-muster-term = { path = "crates/term", version = "0.5.0" }
-muster-server = { path = "crates/server", version = "0.5.0" }
-muster-client = { path = "crates/client", version = "0.5.0" }
+muster-proto = { path = "crates/proto", version = "0.6.0" }
+muster-term = { path = "crates/term", version = "0.6.0" }
+muster-server = { path = "crates/server", version = "0.6.0" }
+muster-client = { path = "crates/client", version = "0.6.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
