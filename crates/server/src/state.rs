@@ -435,8 +435,36 @@ impl State {
             x,
             y,
             w: (w - x).max(1),
-            h: h.saturating_sub(y).max(1),
+            h: h.saturating_sub(y + u16::from(x > 0 && h >= 24)).max(1),
         }
+    }
+
+    /// Only show complete entries. Rendering and mouse hit testing share this order.
+    pub fn sidebar_agents(&self, area: Rect) -> impl Iterator<Item = (usize, usize, &PaneRt)> {
+        let start = self.workspaces.len() + 6;
+        let bottom = usize::from(area.y + area.h);
+        let capacity = if area.x >= 16 {
+            (bottom + 1).saturating_sub(start) / 3
+        } else {
+            0
+        };
+        [Status::Blocked, Status::Working, Status::Done]
+            .into_iter()
+            .flat_map(move |status| {
+                self.workspaces
+                    .get(self.ws)
+                    .into_iter()
+                    .flat_map(|w| w.tabs.iter().enumerate())
+                    .flat_map(move |(ti, tab)| {
+                        tab.panes
+                            .iter()
+                            .filter(move |p| !p.dead && p.status == status)
+                            .map(move |p| (ti, p))
+                    })
+            })
+            .take(capacity)
+            .enumerate()
+            .map(move |(n, (ti, p))| (start + n * 3, ti, p))
     }
 
     /// The row of tabs above the panes; dropped when the screen is very short.
@@ -2080,6 +2108,9 @@ impl State {
         }
         // A drag that began in a pane stays with it, wherever the pointer goes.
         let dragging = self.drag.is_some() && (m.release || m.button & 32 != 0);
+        if !dragging && m.y >= area.y + area.h {
+            return;
+        }
         if !dragging && self.tabbar() && m.y == 0 && m.x >= area.x {
             if !m.release && m.button == 0 {
                 let hit = crate::compose::tabbar_items(self)
@@ -2123,7 +2154,13 @@ impl State {
                 return;
             };
             if !m.release && m.button == 0 {
-                if row == self.workspaces.len() + 1 {
+                let agent = self
+                    .sidebar_agents(area)
+                    .find(|(y, _, _)| (*y..=*y + 1).contains(&usize::from(m.y)))
+                    .map(|(_, ti, p)| (ti, p.id));
+                if let Some((ti, id)) = agent {
+                    self.go(self.ws, ti, id);
+                } else if row == self.workspaces.len() + 1 {
                     self.new_workspace(String::new(), spawn);
                 } else if row < self.workspaces.len() {
                     self.ws = row;
@@ -2453,6 +2490,43 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_prioritizes_waiting_panes_and_clicks_the_displayed_entry() {
+        let (mut s, _rx) = state(b"");
+        s.focused_mut().unwrap().status = Status::Working;
+        let mut waiting = pane(2, b"").0;
+        waiting.status = Status::Blocked;
+        waiting.name = Some("review".into());
+        s.workspaces[0].tabs.push(Tab::new(waiting));
+        s.config.theme.ascii_marks = true;
+        let screen = crate::compose::compose(&s);
+        let row = |y: usize| {
+            screen.lines[y]
+                .iter()
+                .take(23)
+                .map(|c| c.ch)
+                .collect::<String>()
+        };
+        assert!(row(7).contains("! review"));
+        assert_eq!(screen.lines[7][1].fg, s.config.theme.waiting);
+        assert!(row(8).contains("Needs input"));
+        assert!(row(10).contains("* shell"));
+        click(&mut s, 0, 4, 8);
+        assert_eq!(s.focused().unwrap().id, 2);
+        s.size.1 = 9;
+        assert_eq!(s.sidebar_agents(s.area()).count(), 1);
+        s.size.1 = 8;
+        assert_eq!(s.sidebar_agents(s.area()).count(), 0);
+        s.size = (100, 24);
+        s.config.sidebar_width = 10;
+        assert_eq!(s.sidebar_agents(s.area()).count(), 0);
+        let screen = crate::compose::compose(&s);
+        assert_eq!(screen.lines[0][9].ch, '│');
+        assert_eq!(s.area().h, 22);
+        s.size.1 = 23;
+        assert_eq!(s.area().h, 22);
+    }
+
+    #[test]
     fn fr_08_mouse_is_moved_into_pane_coordinates() {
         let (mut s, rx) = state(b"\x1b[?1000h\x1b[?1006h");
         assert_eq!(
@@ -2461,7 +2535,7 @@ mod tests {
                 x: 24,
                 y: 1,
                 w: 76,
-                h: 29
+                h: 28
             }
         );
         click(&mut s, 0, 30, 6);
@@ -2478,6 +2552,7 @@ mod tests {
             (0, 100, 5),
             (0, 30, 0),
             (0, 500, 5),
+            (0, 30, 29),
             (0, 30, 30),
             (0, 30, 400),
             (0, 3, 20),

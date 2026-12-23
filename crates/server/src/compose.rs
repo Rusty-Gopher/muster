@@ -53,7 +53,7 @@ fn overlay(
         .map(|(l, _)| l.chars().count())
         .max()
         .unwrap_or(0)
-        .max(title.len())
+        .max(title.chars().count())
         .min(cols.saturating_sub(4))
         + 4;
     let height = (body.len() + 2).min(rows);
@@ -65,18 +65,24 @@ fn overlay(
         fill(line, left, left + width, t.bar_bg);
         match i.checked_sub(1).and_then(|n| body.get(n)) {
             None if i == 0 => {
-                put(line, left + 2, title, t.accent, t.bar_bg, attr::BOLD);
+                put(
+                    &mut line[..(left + width - 2).min(x0 + cols)],
+                    left + 2,
+                    title,
+                    t.accent,
+                    t.bar_bg,
+                    attr::BOLD,
+                );
             }
             Some((text, selected)) => {
                 let clipped: String = text.chars().take(width - 4).collect();
-                put(
-                    line,
-                    left + 2,
-                    &clipped,
-                    t.bar_fg,
-                    t.bar_bg,
-                    if *selected { attr::REVERSE } else { 0 },
-                );
+                let (fg, bg, attrs) = if *selected {
+                    fill(line, left + 1, left + width - 1, t.accent);
+                    (t.accent_fg, t.accent, attr::BOLD)
+                } else {
+                    (t.bar_fg, t.bar_bg, 0)
+                };
+                put(line, left + 2, &clipped, fg, bg, attrs);
             }
             None => {}
         }
@@ -505,7 +511,16 @@ pub fn compose(s: &State) -> Screen {
                         (true, true) => (Color::Indexed(15), Color::Indexed(1), attr::BOLD),
                         (true, false) => (t.accent_fg, t.accent, attr::BOLD),
                         (false, true) => (Color::Indexed(9), t.bar_bg, 0),
-                        (false, false) => (style.color.unwrap_or(t.bar_fg), t.bar_bg, 0),
+                        (false, false) => {
+                            let waiting = s.workspaces[s.ws].tabs[ti].status() == Status::Blocked;
+                            (
+                                style
+                                    .color
+                                    .unwrap_or(if waiting { t.waiting } else { t.dim }),
+                                t.bar_bg,
+                                0,
+                            )
+                        }
                     }
                 }
             };
@@ -545,7 +560,7 @@ pub fn compose(s: &State) -> Screen {
                         bar,
                         end - label.len() - 1,
                         &label,
-                        t.accent,
+                        t.waiting,
                         t.bar_bg,
                         attr::BOLD,
                     );
@@ -555,11 +570,12 @@ pub fn compose(s: &State) -> Screen {
     }
 
     if x0 > 0 {
-        let side = h;
+        let side = rows + usize::from(area.y);
         let add_row = s.workspaces.len() + 2;
         for (y, line) in lines.iter_mut().enumerate().take(side) {
-            fill(line, 0, x0 - 1, Color::Default);
-            line[x0 - 1] = Cell {
+            fill(line, 0, x0 - 1, t.sidebar_bg);
+            let (line, edge) = line.split_at_mut(x0 - 1);
+            edge[0] = Cell {
                 ch: '│',
                 fg: t.dim,
                 ..Cell::default()
@@ -570,17 +586,25 @@ pub fn compose(s: &State) -> Screen {
             } else if let Some(ws) = s.workspaces.get(y - 1) {
                 let current = y - 1 == s.ws;
                 let (fg, bg) = if current {
-                    (t.accent_fg, t.accent)
+                    (t.accent, t.bar_bg)
                 } else {
-                    (Color::Default, Color::Default)
+                    (t.bar_fg, t.sidebar_bg)
                 };
                 if current {
                     fill(line, 0, x0 - 1, bg);
+                    put(
+                        line,
+                        0,
+                        if t.ascii_marks { ">" } else { "›" },
+                        fg,
+                        bg,
+                        attr::BOLD,
+                    );
                 }
                 let count = ws.tabs.len().to_string();
                 let room = (x0 - 1).saturating_sub(count.len() + 5);
                 let name: String = ws.name.chars().take(room).collect();
-                put(line, 1, &name, fg, bg, attr::BOLD);
+                put(line, 2, &name, fg, bg, if current { attr::BOLD } else { 0 });
                 let at = (x0 - 1).saturating_sub(count.len() + 1);
                 put(line, at, &count, if current { fg } else { t.dim }, bg, 0);
                 let urgent = ws
@@ -591,19 +615,114 @@ pub fn compose(s: &State) -> Screen {
                 if let Some((ch, colour)) = urgent {
                     line[at.saturating_sub(2)] = Cell {
                         ch: display_mark(ch, t.ascii_marks),
-                        fg: if current { fg } else { colour },
+                        fg: if ch == '!' {
+                            t.waiting
+                        } else if current {
+                            fg
+                        } else {
+                            colour
+                        },
                         bg,
                         attrs: attr::BOLD,
                         ..Cell::default()
                     };
                 }
             } else if y == add_row {
-                put(line, 1, "+ workspace", t.dim, Color::Default, 0);
+                put(line, 1, "+ workspace", t.dim, t.sidebar_bg, 0);
+            }
+        }
+
+        for (y, ti, p) in s.sidebar_agents(area) {
+            if y == add_row + 4 {
+                put(
+                    &mut lines[y - 2][..x0 - 1],
+                    1,
+                    "AGENTS",
+                    t.dim,
+                    t.sidebar_bg,
+                    attr::BOLD,
+                );
+            }
+            let (ch, state, color) = match p.status {
+                Status::Blocked => ('!', "Needs input", t.waiting),
+                Status::Working => ('●', "Working", t.accent),
+                Status::Done => ('✓', "Done", t.dim),
+                Status::Unknown => continue,
+            };
+            let tab = &s.workspaces[s.ws].tabs[ti];
+            let label = if tab.panes.len() == 1 {
+                tab.label()
+            } else {
+                p.name
+                    .clone()
+                    .or_else(|| p.host.clone())
+                    .unwrap_or_else(|| format!("Pane {}", p.id))
+            };
+            let text = format!("{} {}", display_mark(ch, t.ascii_marks), label);
+            put(
+                &mut lines[y][..x0 - 1],
+                1,
+                &text,
+                color,
+                t.sidebar_bg,
+                attr::BOLD,
+            );
+            put(
+                &mut lines[y + 1][..x0 - 1],
+                3,
+                state,
+                t.dim,
+                t.sidebar_bg,
+                0,
+            );
+        }
+        if side < h
+            && let Some(ws) = s.workspaces.get(s.ws)
+        {
+            let bar = &mut lines[h - 1];
+            fill(bar, 0, w, t.bar_bg);
+            let name = workspace_tag(&ws.name, w);
+            let end = put(
+                bar,
+                1,
+                &format!(" {name} "),
+                t.accent_fg,
+                t.accent,
+                attr::BOLD,
+            );
+            if let Some(tab) = s.tab() {
+                let n = tab.panes.len();
+                let text = format!(
+                    "Tab {}   {n} pane{}",
+                    ws.active + 1,
+                    if n == 1 { "" } else { "s" }
+                );
+                put(bar, end + 2, &text, t.bar_fg, t.bar_bg, 0);
+            }
+            if let Some((key, _)) = s
+                .config
+                .keys
+                .iter()
+                .find(|(_, a)| *a == crate::config::Action::Help)
+            {
+                let hint = format!(
+                    "Ctrl+{}  {} Help ",
+                    s.config.prefix.to_ascii_uppercase(),
+                    crate::keys::name(*key)
+                );
+                put(
+                    bar,
+                    w.saturating_sub(hint.chars().count()),
+                    &hint,
+                    t.dim,
+                    t.bar_bg,
+                    0,
+                );
             }
         }
     }
 
-    // The bottom row belongs to the panes; a prompt or a note is drawn over it.
+    // Prompts and transient notes take precedence over the optional footer.
     if h > 1 {
         let bar = &mut lines[h - 1];
         if let Ui::Prompt(kind, text) = &s.ui {
@@ -635,7 +754,16 @@ pub fn compose(s: &State) -> Screen {
         if !note.is_empty() {
             let clipped: String = note.chars().take(w.saturating_sub(2)).collect();
             let from = w.saturating_sub(clipped.chars().count() + 2);
-            fill(bar, from, w, t.bar_bg);
+            fill(
+                bar,
+                if rows + usize::from(area.y) < h {
+                    0
+                } else {
+                    from
+                },
+                w,
+                t.bar_bg,
+            );
             put(bar, from + 1, &clipped, t.bar_fg, t.bar_bg, attr::BOLD);
         }
     }

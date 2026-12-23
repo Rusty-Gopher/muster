@@ -5,9 +5,9 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 [Install](#install) · [Agent status](#agent-status) · [Search and commands](#search-and-commands) · [Git](#git) · [Recovery](#recovery)
 
-**Try v0.4.0** · [Split workspace templates](#project-workspaces-in-v040) · [Worktree picker and diff viewer](#git)
+**New in v0.5.0** · [Workspace appearance and agent sidebar](#appearance) · [Split workspace templates](#project-workspaces) · [Worktree picker and diff viewer](#git)
 
-![Muster 0.4 tour showing split panes, floating view, process inspection, pane history, sample agent states, search and production SSH filtering](assets/tui-tour.gif)
+![Muster 0.5 tour showing split panes, floating view, process inspection, pane history, sample agent states, search and production SSH filtering](assets/tui-tour.gif)
 
 ## Install
 
@@ -53,7 +53,7 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 
 [Watch the detach and reconnect demo](assets/demo.gif)
 
-## Project workspaces in v0.4.0
+## Project workspaces
 
 To try pane navigation, split a tab with `Ctrl+B` then `v`. Run `top` in the
 new pane. Use `Ctrl+B` then `f` twice to float it and return to the split.
@@ -127,7 +127,7 @@ when a background pane requests attention.
 - Muster sends at most one desktop alert every 10 seconds. Alerts omit pane content.
 - Set `bell = false` in `~/.config/muster/config.toml` to silence both the bell and desktop alerts.
 
-### Command completion in v0.4.0
+### Command completion
 
 Set `completion_alerts = true` **above** any table headers in the config
 and reload with `Ctrl+B` then `R`. Inside a pane, run `cargo test; muster done`
@@ -161,6 +161,17 @@ tabs, or workspaces and approving clipboard requests require their explicit shor
 
 ## Appearance
 
+The default dark theme uses mint for focus and amber for waiting panes.
+On the left, **›** marks the current workspace. When space permits, the
+sidebar lists panes reporting agent status in that workspace. Panes needing
+input come first. Click a name or status to focus that pane. Use
+`Ctrl+B` then `g` and type `@` to see the full list across workspaces.
+Status comes from pane output. Check the actual prompt before acting.
+
+With the sidebar visible and at least 24 rows, the footer shows your
+workspace, tab number, pane count and help shortcut. Press `Ctrl+B` then
+`b` to hide both. Shorter windows give the footer row back to the shell.
+
 In `~/.config/muster/config.toml`, choose `dark` (default), `light`, `contrast`
 or `terminal`. The terminal preset uses your terminal's default bar colors.
 Press `Ctrl+B` then `R` to reload.
@@ -174,8 +185,8 @@ ascii_marks = true
 ```
 
 ASCII status marks use `*` for working, `!` for blocked and `+` for done.
-Colors can be set individually with `accent`, `accent_fg`, `bar_fg`, `bar_bg`
-and `dim`. These settings leave pane content unchanged.
+Colors can be set individually with `accent`, `accent_fg`, `bar_fg`, `bar_bg`,
+`sidebar_bg`, `waiting` and `dim`. These settings leave pane content unchanged.
 
 ## Git
 

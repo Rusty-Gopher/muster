@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-23" "muster 0.4.0" "User Commands"
+.TH MUSTER 1 "2026-12-23" "muster 0.5.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -99,8 +99,15 @@ Press ctrl+b f to float or restore the focused pane, ctrl+b i for local
 foreground CPU time and RSS, and ctrl+b { or ctrl+b } for pane history.
 In the SSH picker, ! filters production hosts and ctrl+o selects an open connection.
 .SH APPEARANCE
+The sidebar shows waiting, working and finished panes in the current workspace
+when space permits. Click an entry to focus it. Status is self-reported.
+At 24 rows or more, the sidebar also enables a one-line workspace footer.
+Toggle both with ctrl+b b.
+.PP
 In the [theme] section, set preset to "dark", "light", "contrast" or
 "terminal". Set ascii_marks to true for ASCII status marks.
+Use sidebar_bg and waiting to customize the sidebar background and waiting
+indicator. Colors accept an index from 0 to 255, "#rrggbb" or "default".
 Reload the configuration with ctrl+b R.
 .SH CLIPBOARD
 Programs cannot read the clipboard through OSC 52.

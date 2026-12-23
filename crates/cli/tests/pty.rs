@@ -691,12 +691,14 @@ fn tr_11_wheel_goes_to_a_full_screen_program() {
 fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     let s = server_with("fr09", "");
     let mut a = attach(&s, hello(100, 30));
-    assert_eq!(a.value("stty size"), "29 76");
+    assert_eq!(a.value("stty size"), "28 76");
     a.prefix("c");
     a.wait_bar(" 2 ");
     let side = |a: &Client, y: usize| a.screen[y].chars().take(23).collect::<String>();
     assert!(side(&a, 0).starts_with(" WORKSPACES"));
-    assert!(side(&a, 1).starts_with(" main") && side(&a, 1).ends_with(" 2 "));
+    assert!(a.screen[29].contains("Ctrl+B  ? Help"));
+    assert!(!a.text().contains("AGENTS"));
+    assert!(side(&a, 1).starts_with("› main") && side(&a, 1).ends_with(" 2 "));
     assert!(side(&a, 2).trim().is_empty() && side(&a, 3).starts_with(" + workspace"));
     a.keys("\x1b[<0;5;1M\x1b[<0;5;1m\x1b[<0;5;4M\x1b[<0;5;4m");
     a.wait_for(" ws 2");
@@ -716,10 +718,10 @@ fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     assert!(list(&s).contains("api (current)"));
     a.keys("\x1b[<0;24;10M\x1b[<32;40;10M\x1b[<0;40;10m");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 60");
+    assert_eq!(a.value("stty size"), "28 60");
     a.keys("\x1b[<0;40;10M\x1b[<32;2;10M\x1b[<32;999;10M\x1b[<0;999;10m");
     a.settle();
-    assert_eq!(a.value("stty size"), "29 60");
+    assert_eq!(a.value("stty size"), "28 60");
     a.prefix("b");
     a.settle();
     assert_eq!(a.value("stty size"), "29 100");
@@ -1865,7 +1867,11 @@ fn cpu_ticks(pid: u32) -> u64 {
 #[ignore]
 fn nfr_measurements() {
     let d = dir("nfr");
-    write_config(&d, PLAIN);
+    let sidebar = std::env::var_os("MUSTER_BENCH_SIDEBAR").is_some();
+    write_config(&d, if sidebar { "" } else { PLAIN });
+    // Preserve the same PTY dimensions with the default sidebar and footer.
+    let width = if sidebar { 144 } else { 120 };
+    let height = if sidebar { 41 } else { 40 };
     let cold = Instant::now();
     let child = spawn(&d);
     while UnixStream::connect(socket_path(&d)).is_err() {
@@ -1873,7 +1879,7 @@ fn nfr_measurements() {
         std::thread::sleep(Duration::from_micros(200));
     }
     let s = Server { dir: d, child };
-    let mut a = attach(&s, hello(120, 40));
+    let mut a = attach(&s, hello(width, height));
     while a.screen.is_empty() {
         assert!(cold.elapsed() < Duration::from_secs(10));
         a.pump(Duration::from_millis(1));
@@ -1885,7 +1891,7 @@ fn nfr_measurements() {
     let mut warm = Vec::new();
     for _ in 0..20 {
         let t = Instant::now();
-        let mut b = attach(&s, hello(120, 40));
+        let mut b = attach(&s, hello(width, height));
         while b.screen.is_empty() {
             assert!(t.elapsed() < Duration::from_secs(10));
             b.pump(Duration::from_millis(1));
@@ -1898,7 +1904,7 @@ fn nfr_measurements() {
         warm[10], warm[19]
     );
 
-    let mut a = attach(&s, hello(120, 40));
+    let mut a = attach(&s, hello(width, height));
     let statuses = std::env::var_os("MUSTER_BENCH_STATUS").is_some();
     if statuses {
         eprintln!("synthetic status hints enabled");
@@ -1983,7 +1989,11 @@ fn nfr_measurements() {
     let mut loaded = Vec::new();
     for i in 0..100 {
         if i % 10 == 0 {
-            let (cols, rows) = if i % 20 == 0 { (200, 60) } else { (120, 40) };
+            let (cols, rows) = if i % 20 == 0 {
+                (width + 80, height + 20)
+            } else {
+                (width, height)
+            };
             a.send(ClientMsg::Resize { cols, rows });
         }
         let marker = format!("ECHO-{i:03}");

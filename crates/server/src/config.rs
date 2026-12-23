@@ -237,6 +237,8 @@ pub struct Theme {
     pub bar_fg: Color,
     pub bar_bg: Color,
     pub dim: Color,
+    pub sidebar_bg: Color,
+    pub waiting: Color,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,11 +288,13 @@ impl Default for Config {
                 .collect(),
             theme: Theme {
                 ascii_marks: false,
-                accent: Color::Rgb(Rgb(122, 162, 247)),
-                accent_fg: Color::Rgb(Rgb(22, 24, 34)),
-                bar_fg: Color::Indexed(15),
-                bar_bg: Color::Indexed(236),
-                dim: Color::Indexed(244),
+                accent: Color::Rgb(Rgb(98, 222, 197)),
+                accent_fg: Color::Rgb(Rgb(16, 21, 29)),
+                bar_fg: Color::Rgb(Rgb(217, 225, 235)),
+                bar_bg: Color::Rgb(Rgb(28, 37, 50)),
+                dim: Color::Rgb(Rgb(154, 170, 189)),
+                sidebar_bg: Color::Rgb(Rgb(21, 29, 40)),
+                waiting: Color::Rgb(Rgb(255, 208, 128)),
             },
             clipboard: None,
             opener: None,
@@ -639,6 +643,8 @@ impl Config {
                             theme.bar_fg,
                             theme.bar_bg,
                             theme.dim,
+                            theme.sidebar_bg,
+                            theme.waiting,
                         ] = match preset.as_str() {
                             Some("dark") => [
                                 theme.accent,
@@ -646,10 +652,14 @@ impl Config {
                                 theme.bar_fg,
                                 theme.bar_bg,
                                 theme.dim,
+                                theme.sidebar_bg,
+                                theme.waiting,
                             ],
-                            Some("light") => [I(4), I(15), I(0), I(15), I(8)],
-                            Some("contrast") => [I(11), I(0), I(15), I(0), I(15)],
-                            Some("terminal") => [I(6), I(0), Native, Native, Native],
+                            Some("light") => [I(4), I(15), I(0), I(15), I(8), I(15), I(1)],
+                            Some("contrast") => [I(11), I(0), I(15), I(0), I(15), I(0), I(11)],
+                            Some("terminal") => {
+                                [I(6), I(0), Native, Native, Native, Native, Native]
+                            }
                             _ => {
                                 return Err(bad(
                                     "theme.preset",
@@ -680,6 +690,8 @@ impl Config {
                             "bar_fg" => c.theme.bar_fg = col,
                             "bar_bg" => c.theme.bar_bg = col,
                             "dim" => c.theme.dim = col,
+                            "sidebar_bg" => c.theme.sidebar_bg = col,
+                            "waiting" => c.theme.waiting = col,
                             _ => return Err(bad(&format!("theme.{k}"), "unknown key")),
                         }
                     }
@@ -763,11 +775,13 @@ mod tests {
     fn ns_14_theme_override_and_rejection() {
         for name in ["light", "dark", "contrast", "terminal"] {
             let c = Config::parse(&format!(
-                "[theme]\naccent=3\npreset='{name}'\nascii_marks=true"
+                "[theme]\naccent=3\nsidebar_bg=2\nwaiting=5\npreset='{name}'\nascii_marks=true"
             ))
             .unwrap();
             assert_eq!(c.theme.accent, Color::Indexed(3));
             assert!(c.theme.ascii_marks);
+            assert_eq!(c.theme.waiting, Color::Indexed(5));
+            assert_eq!(c.theme.sidebar_bg, Color::Indexed(2));
         }
         assert!(Config::parse("[theme]\npreset='unknown'").is_err());
         assert!(Config::parse("[theme]\nascii_marks=1").is_err());
