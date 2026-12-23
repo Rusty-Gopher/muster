@@ -5,7 +5,9 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 [Install](#install) · [Agent status](#agent-status) · [Search and commands](#search-and-commands) · [Git](#git) · [Recovery](#recovery)
 
-![Muster TUI tour with sample agent states, split panes, cross-pane search, the command palette, workspace and SSH pickers, and default shortcuts](assets/tui-tour.gif)
+**Try v0.4.0** · [Split workspace templates](#project-workspaces-in-v040) · [Worktree picker and diff viewer](#git)
+
+![Muster 0.4 tour showing split panes, floating view, process inspection, pane history, sample agent states, search and production SSH filtering](assets/tui-tour.gif)
 
 ## Install
 
@@ -52,6 +54,13 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 [Watch the detach and reconnect demo](assets/demo.gif)
 
 ## Project workspaces in v0.4.0
+
+To try pane navigation, split a tab with `Ctrl+B` then `v`. Run `top` in the
+new pane. Use `Ctrl+B` then `f` twice to float it and return to the split.
+Press `Ctrl+B` then `i` to see CPU time and memory, then `q` to quit `top`.
+Use `Ctrl+B` then `{` to revisit the first pane and `Ctrl+B` then `}` to return.
+
+### Save a reusable layout
 
 From a terminal outside Muster, change to your project directory and run
 
