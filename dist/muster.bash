@@ -1,18 +1,21 @@
 _muster() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
     case $prev in
-        open)
-            local dir=${XDG_CONFIG_HOME:-$HOME/.config}/muster/workspaces names=() f
+        open|show)
+            local dir=${XDG_CONFIG_HOME:-$HOME/.config}/muster/workspaces names=() f name
             for f in "$dir"/*.toml; do
-                [[ -e $f ]] && names+=("$(basename "$f" .toml)")
+                name=${f##*/}
+                name=${name%.toml}
+                [[ -f $f && $name =~ ^[a-z0-9_][a-z0-9_-]{0,31}$ ]] && names+=("$name")
             done
             COMPREPLY=($(compgen -W "${names[*]}" -- "$cur"))
             ;;
         setup|resume) COMPREPLY=($(compgen -W "claude codex" -- "$cur")) ;;
-        worktree) COMPREPLY=($(compgen -W "list open new" -- "$cur")) ;;
-        review) COMPREPLY=($(compgen -W "--staged" -- "$cur")) ;;
+        template) COMPREPLY=($(compgen -W "new show" -- "$cur")) ;;
+        worktree) COMPREPLY=($(compgen -W "list pick open new" -- "$cur")) ;;
+        review) COMPREPLY=($(compgen -W "--staged --view" -- "$cur")) ;;
         -s|--session) ;;
-        *) COMPREPLY=($(compgen -W "attach ls doctor git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "attach ls doctor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
     esac
 }
 complete -F _muster muster

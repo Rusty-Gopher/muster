@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-22" "muster 0.3.0" "User Commands"
+.TH MUSTER 1 "2026-12-23" "muster 0.4.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -32,6 +32,14 @@ Open
 .IR ~/.config/muster/workspaces/ name .toml
 as a workspace.
 .TP
+.B template new NAME | template show NAME
+Create a split workspace template for the current directory or preview
+its panes. Existing files are preserved. Run open NAME outside Muster.
+.TP
+.B done
+Report completion from a pane. Set completion_alerts = true at the top
+of config.toml to allow hidden panes to request a rate-limited alert.
+.TP
 .B doctor
 Check sockets, file modes, config, clipboard and link helpers, SSH forwarding
 and two kernel settings. Exits non-zero if something is wrong.
@@ -42,11 +50,12 @@ Preview optional Codex status hooks and confirm before installing them.
 .B git
 Show the branch and number of changed entries in a trusted working tree.
 .TP
-.B review [--staged]
+.B review [--staged] [--view]
 Show unstaged or staged changes to tracked files.
+Use --view for a read-only browser. Press n or N to change hunks and q to quit.
 .TP
-.B worktree list | open PATH | new BRANCH PATH
-List worktrees, start a shell in one or create a fresh branch and worktree.
+.B worktree list | pick | open PATH | new BRANCH PATH
+List or pick worktrees, start a shell in one or create a fresh branch and worktree.
 .TP
 .B restore
 Preview the saved layout without launching programs.
@@ -86,6 +95,9 @@ Agent filters @blocked, @working and @done accept optional label text.
 After entering /text in the picker, press Enter for all workspaces or
 ctrl+w for the current one. Use n and N to move among up to 100 matching
 rows, Enter to view a match in copy mode or Esc to cancel.
+Press ctrl+b f to float or restore the focused pane, ctrl+b i for local
+foreground CPU time and RSS, and ctrl+b { or ctrl+b } for pane history.
+In the SSH picker, ! filters production hosts and ctrl+o selects an open connection.
 .SH APPEARANCE
 In the [theme] section, set preset to "dark", "light", "contrast" or
 "terminal". Set ascii_marks to true for ASCII status marks.

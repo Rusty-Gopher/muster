@@ -9,6 +9,18 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
+The packaged release below is v0.3.0. To try the v0.4.0 features from
+this checkout, run these commands in the repository with Rust 1.97+.
+
+```sh
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+muster -s preview-040
+```
+
+This starts a separate session. The PATH change applies to the current
+shell and its children.
+
 **Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.3.0/muster_0.3.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
 
 ```sh
@@ -36,6 +48,9 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 | --- | --- |
 | `c` | Open a tab |
 | `v` or `-` | Split right or below |
+| `f` | Float the focused pane in a centered frame or restore the layout |
+| `i` | Inspect the local foreground process group leader |
+| `{` or `}` | Move back or forward through recent panes |
 | `z` | Zoom the focused pane or return to the split layout |
 | `w` | Switch workspaces |
 | `s` | Choose an SSH host |
@@ -43,6 +58,35 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 | `q` | Detach and leave the session running |
 
 [Watch the detach and reconnect demo](assets/demo.gif)
+
+## Project workspaces in v0.4.0
+
+From a terminal outside Muster, change to your project directory and run
+
+```sh
+muster template new backend
+muster template show backend
+muster -s preview-040 open backend
+```
+
+The first command creates `~/.config/muster/workspaces/backend.toml` once.
+It sets up side-by-side code and test shells and a logs tab in that
+directory. Edit the file to reuse the layout. In a split tab,
+`tree = "v500 0 1"` divides panes 0 and 1 equally side by side.
+Use `h500` for stacked panes. The ratio is in thousandths (100–900),
+and `focus` is the initial pane index. A template supports up to 16 panes
+per tab and 64 panes overall. Preview shows launch targets without starting
+them. Review SSH destinations before opening a template.
+
+The floating view keeps the same shell and hides other panes until you
+toggle it off. Small screens use the full pane area. Inspection shows a
+snapshot of PID, cumulative CPU seconds and resident MiB. For SSH, this
+measures the local SSH process. Pane history holds up to 32 IDs in memory
+and skips closed and disconnected panes.
+
+In the SSH picker (`Ctrl+B` then `s`), type `!` to restrict results to
+hosts marked as production in Muster. Use `Ctrl+O` to jump to an existing
+open pane for the selected alias. Enter starts a new SSH session.
 
 ## Agent status
 
@@ -81,6 +125,16 @@ when a background pane requests attention.
 - Alerts require `/usr/bin/notify-send` and `/usr/bin/timeout`. The terminal bell works without them.
 - Muster sends at most one desktop alert every 10 seconds. Alerts omit pane content.
 - Set `bell = false` in `~/.config/muster/config.toml` to silence both the bell and desktop alerts.
+
+### Command completion in v0.4.0
+
+Set `completion_alerts = true` **above** any table headers in the config
+and reload with `Ctrl+B` then `R`. Inside a pane, run `cargo test; muster done`
+to signal completion regardless of the result, or `cargo test && muster done`
+for success only. Switch tabs while the command runs. A hidden pane can
+trigger one completion alert per session every ten seconds. The usual bell
+and desktop settings apply. Any pane can report completion, so check the
+actual exit status before acting.
 
 ## Search and commands
 
@@ -132,13 +186,17 @@ Git may run configured content filters.
 | `muster git` | Show the branch and number of changed entries |
 | `muster review` | Show unstaged changes to tracked files |
 | `muster review --staged` | Show staged changes |
+| `muster review --view` | Browse a read-only diff. Add `--staged` to review the index. |
+| `muster worktree pick` | Choose a registered worktree and press Enter to open a shell |
 | `muster worktree list` | List local worktree roots |
 | `muster worktree open PATH` | Start a shell in a worktree. Run `exit` to return. |
 | `muster worktree new feature/search ../search` | Create a branch at HEAD and check it out in a new directory |
 
 Status counts an untracked directory once and excludes submodules. Review
 omits untracked files, summarizes binary changes, disables external diffs and
-text conversion, and limits output to 512 KiB. Pipe to `less` for navigation.
+text conversion, and limits output to 512 KiB. The interactive views
+use arrows or `j/k` to move, `h/l` to pan, Space and `b` to page, and `q` to
+exit. In a diff, `n/N` jump between hunks. Plain review remains pipeable.
 
 Worktrees share your account and repository. Uncommitted changes stay in
 the original worktree. Muster never merges or removes worktrees.
