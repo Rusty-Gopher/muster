@@ -28,6 +28,12 @@ def build(root):
     for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):
         shutil.copy(name, root)
     shutil.copytree("crates", root / "crates")
+    # Only the reviewed fictional starter may be embedded by inventory init.
+    sample = Path("examples/inventory.example.yaml")
+    (root / "examples").mkdir()
+    shutil.copyfile(sample, root / sample)
+    if digest(root / sample) != "8d58b625c70ae51e42a00da0aeb5cf192fa7adeb59d3adeb5fa7beb3c7f9d142":
+        raise SystemExit("Review the example inventory for private data before packaging")
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = f"--remap-path-prefix={root}=/build --remap-path-prefix={cargo}=/cargo"
     env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(root / "target"))
@@ -107,7 +113,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                       version=1, components=components))
     write(out / "provenance.json", dict(
         commit=run("git", "rev-parse", "HEAD"),
-        dirty=bool(run("git", "status", "--porcelain", "--", "crates", "Cargo.*", "rust-toolchain.toml", "dist", "LICENSE")),
+        dirty=bool(run("git", "status", "--porcelain", "--", "crates", "Cargo.*", "rust-toolchain.toml", "dist", "examples/inventory.example.yaml", "LICENSE")),
         sources={str(p.relative_to(roots[0])): digest(p) for p in roots[0].rglob("*")
                  if p.is_file() and p.relative_to(roots[0]).parts[0] != "target"},
         rustc=run("rustc", "-vV"), cargo=run("cargo", "-V"), command=command,
