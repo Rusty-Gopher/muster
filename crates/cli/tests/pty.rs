@@ -2188,3 +2188,22 @@ fn ns_15_twenty_histories() {
     a.wait_for("matches (0)");
     eprintln!("20 full histories {:?}", t.elapsed());
 }
+
+#[test]
+fn ns_16_template_preview_and_launch() {
+    let s = server("ns16");
+    let mut a = attach(&s, hello(100, 30));
+    assert!(!muster(&s.dir, &["template", "new", "../bad"]).0);
+    assert!(muster(&s.dir, &["template", "new", "demo"]).0);
+    assert!(!muster(&s.dir, &["template", "new", "demo"]).0);
+    let (ok, text) = muster(&s.dir, &["template", "show", "demo"]);
+    assert!(
+        ok && text.contains("project (2 panes)") && text.contains("tests"),
+        "{text}"
+    );
+    assert!(!list(&s).contains("demo"));
+    assert!(muster(&s.dir, &["open", "demo"]).0);
+    a.wait_bar("project");
+    a.wait_for("│");
+    assert!(list(&s).contains("demo (current)"));
+}

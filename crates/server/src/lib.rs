@@ -368,6 +368,37 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
 }
 
 /// Reads a workspace file. Done before the state lock is taken.
+pub fn preview_workspace(name: &str) -> Result<String, String> {
+    let (title, tabs) = read_workspace(rustix::process::getuid().as_raw(), name)?;
+    let mut out = vec![format!("{title} ({} tabs)", tabs.len())];
+    for (i, t) in tabs.iter().enumerate() {
+        let panes = t
+            .saved
+            .as_ref()
+            .map_or(std::slice::from_ref(t), |s| s.panes.as_slice());
+        out.push(format!(
+            "{}  {} ({} panes)",
+            i + 1,
+            t.name.as_deref().unwrap_or("shell"),
+            panes.len()
+        ));
+        for p in panes {
+            let target = if let Some(h) = &p.host {
+                format!("SSH {h}")
+            } else {
+                p.dir
+                    .as_deref()
+                    .map_or("local shell".into(), |d| format!("{d:?}"))
+            };
+            out.push(format!(
+                "    {}  {target}",
+                p.name.as_deref().unwrap_or("shell")
+            ));
+        }
+    }
+    Ok(out.join("\n"))
+}
+
 fn read_workspace(uid: u32, name: &str) -> Result<(String, Vec<config::TabSpec>), String> {
     if !valid_name(name) {
         return Err("not a workspace name".into());

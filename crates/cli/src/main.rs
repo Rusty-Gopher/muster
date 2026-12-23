@@ -28,6 +28,8 @@ Usage:
   muster restore       preview the saved layout without launching it
   muster resume codex|claude [UUID]   resume an agent in this directory
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
+  muster template new NAME     create a split workspace in the current project
+  muster template show NAME    preview local and SSH panes without launching
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster -s NAME ...   use the named session instead of the default one
   muster setup codex   preview and optionally install Codex status hooks
@@ -45,6 +47,46 @@ fn sock(session: &str) -> Result<PathBuf, String> {
         .filter(|p| p.is_absolute())
         .ok_or("XDG_RUNTIME_DIR is not set")?;
     Ok(session_socket(&dir, session))
+}
+
+fn template(name: &str) -> Result<String, String> {
+    use muster_server::config::{Config, quote};
+    if !valid_name(name) {
+        return Err("invalid template name".into());
+    }
+    let root = Config::path()
+        .ok_or("HOME is not set")?
+        .with_file_name("workspaces");
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let dir = quote(cwd.to_str().ok_or("expected a UTF-8 project path")?);
+    let text = format!(
+        r#"name = "{name}"
+[[tab]]
+name = "project"
+tree = "v500 0 1"
+focus = 0
+pane = [{{ name = "code", dir = {dir} }}, {{ name = "tests", dir = {dir} }}]
+[[tab]]
+name = "logs"
+dir = {dir}
+"#
+    );
+    muster_server::config::parse_workspace(&text)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .map_err(|e| e.to_string())?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(format!("{name}.toml")))
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Created {name}. Preview with muster template show {name}"
+    ))
 }
 
 fn open(session: &str, name: &str) -> Result<String, String> {
@@ -247,6 +289,8 @@ fn main() -> ExitCode {
             Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
         }
         ["open", name] if !name.starts_with('-') => open(session, name),
+        ["template","new",name]=>template(name),
+        ["template","show",name]=>muster_server::preview_workspace(name),
         ["restore"] => muster_server::preview_layout(session),
         ["resume",agent]=>recovery::resume(agent,None),
         ["resume",agent,id]=>recovery::resume(agent,Some(id)),

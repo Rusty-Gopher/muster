@@ -347,7 +347,24 @@ pub fn parse_workspace(text: &str) -> Result<(Option<String>, Vec<TabSpec>), Str
             _ => return Err(format!("{k}: unknown key or wrong value")),
         }
     }
-    Ok((name, tab_specs(table.get("tab"))?))
+    let items = table
+        .get("tab")
+        .and_then(Value::as_array)
+        .ok_or("needs [[tab]]")?;
+    let mut tabs = Vec::new();
+    let mut total = 0;
+    for item in items {
+        let tab = crate::restore::parse(item)?;
+        total += tab.saved.as_ref().map_or(1, |s| s.panes.len());
+        if total > MAX_SPEC_TABS {
+            return Err("workspace needs at most 64 panes".into());
+        }
+        tabs.push(tab);
+    }
+    if tabs.is_empty() {
+        return Err("needs [[tab]]".into());
+    }
+    Ok((name, tabs))
 }
 
 /// The saved layout: a list of `[[workspace]]`, each with a name and tabs.
