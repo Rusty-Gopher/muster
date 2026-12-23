@@ -183,3 +183,27 @@ fn fr_03_rejects_malformed_trees() {
         assert!(crate::config::parse_layout(&text).is_err(), "{tree}");
     }
 }
+
+pub(crate) fn split_hosts(panes: Vec<TabSpec>, layout: &str) -> TabSpec {
+    fn tree(first: usize, n: usize, side: bool, grid: bool) -> Node {
+        if n == 1 {
+            return Node::Leaf(first as u64);
+        }
+        let half = n.div_ceil(2);
+        Node::Split {
+            side_by_side: side,
+            ratio: (half * 1000 / n) as u16,
+            a: Box::new(tree(first, half, side ^ grid, grid)),
+            b: Box::new(tree(first + half, n - half, side ^ grid, grid)),
+        }
+    }
+    let tree = tree(0, panes.len(), layout != "horizontal", layout == "grid");
+    TabSpec {
+        saved: Some(Saved {
+            panes,
+            tree,
+            focus: 0,
+        }),
+        ..Default::default()
+    }
+}

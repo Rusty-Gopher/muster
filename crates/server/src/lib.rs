@@ -7,6 +7,7 @@ pub mod compose;
 pub mod config;
 pub mod copy;
 pub mod input;
+pub mod inventory;
 pub mod keys;
 pub mod layout;
 mod queue;
@@ -306,10 +307,10 @@ fn save_theme(uid: u32, preset: usize) -> Result<Config, String> {
 }
 
 fn load_config(uid: u32) -> Result<Config, String> {
-    match Config::path() {
-        Some(p) => Config::load(&p, uid),
-        None => Ok(Config::default()),
-    }
+    let Some(p) = Config::path() else {
+        return Ok(Config::default());
+    };
+    Config::load(&p, uid)
 }
 
 fn layout_path(session: &str) -> Option<PathBuf> {
@@ -514,13 +515,17 @@ pub fn run(session: &str) -> Result<(), String> {
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    let (config, problem) = match load_config(uid.as_raw()) {
+    let (mut config, mut problem) = match load_config(uid.as_raw()) {
         Ok(c) => (c, None),
         Err(e) => {
             eprintln!("muster: config ignored: {e}");
             (Config::default(), Some(format!("config ignored: {e}")))
         }
     };
+    match inventory::load() {
+        Ok(inv) => config.inventory = inv,
+        Err(e) => problem = Some(format!("inventory ignored: {e}")),
+    }
     let mut state = State::new(config);
     state.message = problem;
     let sh = Arc::new(Shared {
@@ -647,8 +652,12 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             cmd.arg("__pane").arg("exec").args(program);
         }
         (Some(host), _) => {
-            let args = ssh::command(&st.config.ssh, host)
-                .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
+            let args = if let Some(m) = st.config.inventory.get(host) {
+                m.command(&st.config.ssh)
+            } else {
+                ssh::command(&st.config.ssh, host)
+            }
+            .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
             cmd.arg("__pane").arg("exec").args(args);
         }
         (None, None) => {
@@ -750,7 +759,12 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             let _ = fs::remove_file(file);
         }
         let mut g = sh.lock();
-        let empty = !g.state.pane_died(id) && g.state.remove_pane(id);
+        let ssh = g.state.pane_died(id);
+        if ssh && g.state.config.ssh_alerts && g.state.config.bell && !g.state.visible(id) {
+            g.bell = true;
+            g.state.message = Some("background SSH session ended".into());
+        }
+        let empty = !ssh && g.state.remove_pane(id);
         g.dirty = true;
         g.full = true;
         drop(g);
@@ -872,7 +886,24 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
         }
         Some(ClientMsg::Open { name, env }) => {
             let spec = read_workspace(sh.uid, &name);
+            let uses_inventory = spec.as_ref().is_ok_and(|(_, tabs)| {
+                tabs.iter().any(|t| {
+                    let panes = t
+                        .saved
+                        .as_ref()
+                        .map_or(std::slice::from_ref(t), |s| s.panes.as_slice());
+                    panes
+                        .iter()
+                        .any(|p| p.host.as_deref().is_some_and(inventory::qualified))
+                })
+            });
+            let disk = uses_inventory.then(inventory::load);
             let mut g = sh.lock();
+            let spec = if disk.is_some_and(|r| r.as_ref() != Ok(&g.state.config.inventory)) {
+                Err("inventory changed or invalid, check and reload with Ctrl+B R".into())
+            } else {
+                spec
+            };
             if g.state.env.is_empty() {
                 g.state.env = env;
             }
@@ -1037,9 +1068,25 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     g.dirty = true;
                 }
                 Effect::Reload => {
-                    let loaded = load_config(sh.uid);
+                    let loaded = load_config(sh.uid).and_then(|mut c| {
+                        c.inventory = inventory::load()?;
+                        Ok(c)
+                    });
                     let mut g = sh.lock();
                     match loaded {
+                        Ok(c)
+                            if g.state
+                                .workspaces
+                                .iter()
+                                .flat_map(|w| &w.tabs)
+                                .flat_map(|t| &t.panes)
+                                .filter_map(|p| p.host.as_ref())
+                                .any(|h| g.state.config.inventory.get(h) != c.inventory.get(h)) =>
+                        {
+                            g.state.message = Some(
+                                "close affected SSH panes before changing their inventory".into(),
+                            );
+                        }
                         Ok(c) => {
                             parser.set_prefix(c.prefix_byte());
                             g.state.apply_config(c);

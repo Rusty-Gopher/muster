@@ -165,9 +165,14 @@ pub fn run(session: &str) -> Report {
         }
     }
 
+    match muster_server::inventory::load() {
+        Ok(inv) if !inv.is_empty() => r.info(format!("inventory: {} machines", inv.len())),
+        Err(_) => r.fail("invalid inventory, run muster inventory validate".into()),
+        _ => {}
+    }
     match ssh::command(&config.ssh, "example") {
         Some(c) => r.ok(format!(
-            "ssh: {} is started as `{} -- <host>` and nothing else",
+            "ssh: {} is started as `{} -- <host>` for aliases. Inventory can add -J and -p",
             c[0], c[0]
         )),
         None => r.warn("ssh: no ssh program found".into()),

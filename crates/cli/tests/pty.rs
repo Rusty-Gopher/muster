@@ -1882,6 +1882,13 @@ fn nfr_measurements() {
     let d = dir("nfr");
     let sidebar = std::env::var_os("MUSTER_BENCH_SIDEBAR").is_some();
     write_config(&d, if sidebar { "" } else { PLAIN });
+    if std::env::var_os("MUSTER_BENCH_INVENTORY").is_some() {
+        std::fs::write(
+            d.join("muster/inventory.yaml"),
+            include_str!("../../../examples/inventory.example.yaml"),
+        )
+        .unwrap();
+    }
     // Preserve the same PTY dimensions with the default sidebar and footer.
     let width = if sidebar { 144 } else { 120 };
     let height = if sidebar { 41 } else { 40 };
@@ -2385,4 +2392,104 @@ fn theme_picker_creates_missing_config_and_rejects_bad_edits() {
     a.keys("j\r");
     a.wait_bar("theme not saved");
     assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
+}
+
+#[test]
+fn inventory_jump_picker_reload_and_grid() {
+    let s = ssh_server("fleet", "");
+    let mut a = attach(&s, hello(130, 30));
+    let path = s.dir.join("muster/inventory.yaml");
+    std::fs::write(
+        &path,
+        include_str!("../../../examples/inventory.example.yaml"),
+    )
+    .unwrap();
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("b");
+    a.wait_for("demo-lab");
+    a.prefix("s");
+    a.keys("west vip\x04");
+    a.wait_for("Jump: gateway.example.invalid");
+    a.keys("\x04\r");
+    a.wait_for("FAKE-SSH 4 args: -J gateway.example.invalid -- operator@192.0.2.13");
+    a.wait_for("master-2 · rack-a04");
+    let (ok, out) = muster(
+        &s.dir,
+        &[
+            "fleet",
+            "open",
+            "demo-lab",
+            "--role",
+            "control-plane",
+            "--layout",
+            "grid",
+        ],
+    );
+    assert!(ok, "{out}");
+    a.wait_for("master-0 rack-a02");
+    a.wait_for("master-1 rack-a03");
+    std::fs::write(&path, "bad").unwrap();
+    a.prefix("R");
+    a.wait_bar("inventory.yaml");
+    a.prefix("s");
+    a.keys("rack-a05");
+    a.wait_for("demo-lab/worker-0");
+}
+
+#[test]
+fn fleet_ssh_alert_is_opt_in() {
+    let s = ssh_server("ssh-alert", "ssh_alerts=true\n");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("s");
+    a.keys("web1\r");
+    a.wait_for("FAKE-SSH");
+    a.keys("sleep 1; exit\r");
+    a.prefix("1");
+    a.wait_bar("background SSH session ended");
+    assert_eq!(a.bells, 1);
+}
+
+#[test]
+fn monitor_rejects_escape_sequences() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .env_clear()
+        .env("HOME", std::env::temp_dir().join("no-muster-config"))
+        .args(["monitor", "lab", "nodes"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"box Ready\x1b]52;c;Zm9v\x07\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty() && !result.stderr.contains(&27));
+}
+
+#[test]
+fn inventory_multi_select_stacked_and_stale_config() {
+    let s = ssh_server("fleet-stack", "");
+    let mut a = attach(&s, hello(120, 30));
+    let path = s.dir.join("muster/inventory.yaml");
+    let sample = include_str!("../../../examples/inventory.example.yaml");
+    std::fs::write(&path, sample).unwrap();
+    let (ok, out) = muster(&s.dir, &["ssh", "demo-lab/master-0"]);
+    assert!(!ok && out.contains("reload"), "{out}");
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("s");
+    a.keys("master\t\x1b[B\t");
+    a.wait_for("2 selected");
+    a.keys("\x14");
+    a.wait_for("master-0 rack-a02");
+    a.wait_for("master-1 rack-a03");
+    std::fs::write(path, sample.replace("rack-a02", "other-machine")).unwrap();
+    a.prefix("R");
+    a.wait_bar("close affected SSH panes");
 }

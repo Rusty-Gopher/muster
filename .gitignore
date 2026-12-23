@@ -3,3 +3,10 @@ target/
 /fuzz/artifacts/
 /fuzz/corpus/
 /fuzz/coverage/
+
+# Private machine inventories, including local variants and backups.
+inventory*.yaml*
+inventory*.yml*
+*.inventory.yaml*
+*.inventory.yml*
+!/examples/inventory.example.yaml

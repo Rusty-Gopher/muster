@@ -1,0 +1,118 @@
+//! Offline command planning. External clients own authentication and context.
+const USAGE: &str = "kube [oc|kubectl] CONTEXT NAMESPACE nodes|namespaces|pods|deployments|events|health|metrics|describe POD|logs POD [CONTAINER]|previous POD [CONTAINER]|forward POD LOCAL:REMOTE";
+
+fn token(s: &str, extra: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c) || extra.contains(c))
+}
+pub fn plan(args: &[&str]) -> Result<Vec<String>, String> {
+    let (client, args) = match args {
+        [c @ ("oc" | "kubectl"), tail @ ..] => (*c, tail),
+        _ => ("kubectl", args),
+    };
+    let mut argv = vec![client.to_owned()];
+    if args == ["contexts"] {
+        argv.extend(["config", "get-contexts", "-o", "name"].map(String::from));
+        return Ok(argv);
+    }
+    let [context, ns, action @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if !token(context, "_:@/") || !token(ns, "") || ns.len() > 63 {
+        return Err("invalid context or namespace".into());
+    }
+    argv.extend([format!("--context={context}"), format!("--namespace={ns}")]);
+    if !matches!(action, ["forward", ..] | ["follow", ..]) {
+        argv.push("--request-timeout=12s".into());
+    }
+    let cmd = match action {
+        [kind @ ("nodes" | "namespaces" | "pods" | "deployments" | "events")] => {
+            vec!["get", *kind, "-o", "wide"]
+        }
+        ["describe", pod] if token(pod, "") => vec!["describe", "pod", *pod],
+        [mode @ ("logs" | "previous" | "follow"), pod, rest @ ..]
+            if token(pod, "") && rest.len() <= 1 && rest.iter().all(|s| token(s, "")) =>
+        {
+            let mut v = vec!["logs", *pod, "--tail=200"];
+            if let Some(c) = rest.first() {
+                v.extend(["-c", *c])
+            }
+            if *mode == "previous" {
+                v.push("--previous")
+            }
+            if *mode == "follow" {
+                v.push("--follow")
+            }
+            v
+        }
+        ["metrics"] if client == "oc" => vec!["adm", "top", "nodes"],
+        ["metrics", "pods"] if client == "oc" => vec!["adm", "top", "pods"],
+        ["metrics"] => vec!["top", "nodes"],
+        ["metrics", "pods"] => vec!["top", "pods"],
+        ["health"] => vec!["get", "nodes", "--no-headers"],
+        ["forward", pod, ports] if token(pod, "") => {
+            let valid = |p: &str| {
+                p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+            };
+            if !ports
+                .split_once(':')
+                .is_some_and(|(l, r)| valid(l) && valid(r))
+            {
+                return Err("expected LOCAL:REMOTE ports 1..65535".into());
+            }
+            vec!["port-forward", "--address=127.0.0.1", *pod, *ports]
+        }
+        _ => return Err(USAGE.into()),
+    };
+    argv.extend(cmd.into_iter().map(String::from));
+    Ok(argv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_context_and_namespace() {
+        let args = plan(&["oc", "admin@dev/lab", "web", "previous", "p1", "app"]).unwrap();
+        assert_eq!(
+            args,
+            [
+                "oc",
+                "--context=admin@dev/lab",
+                "--namespace=web",
+                "--request-timeout=12s",
+                "logs",
+                "p1",
+                "--tail=200",
+                "-c",
+                "app",
+                "--previous"
+            ]
+        );
+        assert!(plan(&["dev", "web", "delete", "pods"]).is_err());
+        assert!(plan(&["dev", "web", "logs", "-f"]).is_err());
+        assert!(plan(&["a;id", "web", "nodes"]).is_err());
+    }
+    #[test]
+    fn openshift_top() {
+        assert!(plan(&["oc", "dev", "web", "metrics"]).unwrap().ends_with(&[
+            "adm".into(),
+            "top".into(),
+            "nodes".into()
+        ]));
+    }
+    #[test]
+    fn loopback_only() {
+        for p in ["0:80", "80:65536", "0.0.0.0:80:80", "80:80;id"] {
+            assert!(plan(&["dev", "web", "forward", "app", p]).is_err())
+        }
+        assert!(
+            plan(&["dev", "web", "forward", "app", "8888:80"])
+                .unwrap()
+                .contains(&"--address=127.0.0.1".into())
+        );
+    }
+}

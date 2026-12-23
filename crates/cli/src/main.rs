@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod doctor;
+mod fleet;
 mod json;
+mod kube;
+mod monitor;
 mod project;
 mod recovery;
 mod setup;
@@ -29,6 +32,11 @@ Usage:
   muster restore       preview the saved layout without launching it
   muster resume codex|claude [UUID]   resume an agent in this directory
   muster doctor        check sockets, config, clipboard, SSH and kernel settings
+  muster monitor CLUSTER nodes|pods|deployments|metrics [--alert]   read stdin
+  muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
+  muster inventory init|validate|list|show NAME   manage local SSH inventory
+  muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
+  muster ssh CLUSTER/HOST    open an inventory workspace
   muster template new NAME     create a split workspace in the current project
   muster template show NAME    preview local and SSH panes without launching
   muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
@@ -289,6 +297,9 @@ fn main() -> ExitCode {
             let line = HELP.lines().find(|line| line.trim_start().starts_with(&prefix)).unwrap_or(HELP);
             Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
         }
+        ["monitor",tail @ ..]=>monitor::stream(tail),
+        ["kube","plan",tail @ ..]=>kube::plan(tail).map(|v|v.join(" ")),
+        ["inventory"|"fleet"|"ssh",..]=>fleet::run(session,&args),
         ["open", name] if !name.starts_with('-') => open(session, name),
         ["template","new",name]=>template(name),
         ["template","show",name]=>muster_server::preview_workspace(name),

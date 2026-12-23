@@ -11,11 +11,15 @@ _muster() {
             COMPREPLY=($(compgen -W "${names[*]}" -- "$cur"))
             ;;
         setup|resume) COMPREPLY=($(compgen -W "claude codex" -- "$cur")) ;;
+        inventory) COMPREPLY=($(compgen -W "init validate list show" -- "$cur")) ;;
+        fleet) COMPREPLY=($(compgen -W "list open" -- "$cur")) ;;
+        kube) COMPREPLY=($(compgen -W "plan" -- "$cur")) ;;
+        --layout) COMPREPLY=($(compgen -W "tabs grid horizontal vertical" -- "$cur")) ;;
         template) COMPREPLY=($(compgen -W "new show" -- "$cur")) ;;
         worktree) COMPREPLY=($(compgen -W "list pick open new" -- "$cur")) ;;
         review) COMPREPLY=($(compgen -W "--staged --view" -- "$cur")) ;;
         -s|--session) ;;
-        *) COMPREPLY=($(compgen -W "attach ls doctor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "attach ls doctor inventory fleet ssh kube monitor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
     esac
 }
 complete -F _muster muster

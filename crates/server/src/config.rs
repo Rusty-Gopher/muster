@@ -264,6 +264,8 @@ pub struct Config {
     pub ssh: Option<String>,
     pub bell: bool,
     pub completion_alerts: bool,
+    pub ssh_alerts: bool,
+    pub inventory: crate::inventory::Inventory,
     pub hosts: Vec<(String, HostStyle)>,
 }
 
@@ -328,6 +330,8 @@ impl Default for Config {
             ssh: None,
             bell: true,
             completion_alerts: false,
+            ssh_alerts: false,
+            inventory: Default::default(),
             hosts: Vec::new(),
         }
     }
@@ -372,7 +376,9 @@ pub(crate) fn tab_specs(v: Option<&Value>) -> Result<Vec<TabSpec>, String> {
                     spec.name = Some(muster_term::clean_label(s)).filter(|n| !n.is_empty())
                 }
                 ("dir", Value::String(s)) => spec.dir = Some(home_path(s)?),
-                ("host", Value::String(s)) if crate::ssh::valid_host(s) => {
+                ("host", Value::String(s))
+                    if crate::ssh::valid_host(s) || crate::inventory::qualified(s) =>
+                {
                     spec.host = Some(s.clone())
                 }
                 _ => return Err(format!("tab: {k}: unknown key or wrong value")),
@@ -393,6 +399,30 @@ fn toml_error(text: &str, e: toml::de::Error) -> String {
 /// A workspace file: an optional `name` and a list of `[[tab]]`.
 pub fn parse_workspace(text: &str) -> Result<(Option<String>, Vec<TabSpec>), String> {
     let table: Table = text.parse().map_err(|e| toml_error(text, e))?;
+    if let Some(Value::Array(entries)) = table.get("fleet") {
+        if table.len() != 3 {
+            return Err("expected name, fleet and layout".into());
+        }
+        let name = table
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| muster_proto::valid_name(s))
+            .ok_or("invalid fleet name")?;
+        let layout = table
+            .get("layout")
+            .and_then(Value::as_str)
+            .ok_or("missing layout")?;
+        let ids = entries
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| crate::inventory::qualified(s))
+                    .map(String::from)
+                    .ok_or("invalid fleet host")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok((Some(name.into()), crate::inventory::tabs(&ids, layout)?));
+    }
     let mut name = None;
     for (k, v) in &table {
         match (k.as_str(), v) {
@@ -546,6 +576,9 @@ impl Config {
     }
 
     pub fn host(&self, name: &str) -> HostStyle {
+        if let Some(m) = self.inventory.get(name) {
+            return m.style.clone();
+        }
         self.hosts
             .iter()
             .find(|(n, _)| n == name)
@@ -594,6 +627,7 @@ impl Config {
                     _ => return Err(bad(k, "must be ctrl plus a letter, like \"ctrl+b\"")),
                 },
                 ("mouse", Value::Boolean(b)) => c.mouse = *b,
+                ("ssh_alerts", Value::Boolean(b)) => c.ssh_alerts = *b,
                 ("completion_alerts", Value::Boolean(b)) => c.completion_alerts = *b,
                 ("bell", Value::Boolean(b)) => c.bell = *b,
                 ("ssh", Value::String(p)) if p.starts_with('/') => c.ssh = Some(p.clone()),

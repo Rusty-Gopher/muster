@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-23" "muster 0.6.0" "User Commands"
+.TH MUSTER 1 "2026-12-23" "muster 0.7.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -16,6 +16,21 @@ What a program prints is redrawn by muster and never passed to your terminal
 as it came. muster is not a sandbox: a program in a pane can do whatever you
 can.
 .SH COMMANDS
+.TP
+.B inventory init|validate|list|show
+Manage the private inventory in ~/.config/muster/inventory.yaml.
+.TP
+.B fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
+Open matching machines in a workspace using OpenSSH.
+.TP
+.B ssh CLUSTER/HOST
+Open one inventory machine in a workspace.
+.TP
+.B kube plan [oc|kubectl] CONTEXT NAMESPACE ACTION
+Print an external client command for review.
+.TP
+.B monitor CLUSTER nodes|pods|deployments|metrics [--alert]
+Read a table without headers from standard input and flag warnings.
 .TP
 .B muster
 Attach, starting the server if there is none. If that fails outside muster,

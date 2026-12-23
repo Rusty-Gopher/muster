@@ -1,0 +1,32 @@
+# Proposed Muster inventory v1. Fictional data only.
+# Keep real inventories outside the repository in ~/.config/muster/inventory.yaml.
+version: 1
+clusters:
+  demo-lab:
+    environment: lab
+    site: west
+    jump_host: gateway.example.invalid
+    user: operator
+    hosts:
+      provisioner:
+        machine: rack-a01
+        address: 192.0.2.10
+        role: provisioner
+        user: admin
+      master-0:
+        machine: rack-a02
+        address: 192.0.2.11
+        role: control-plane
+      master-1:
+        machine: rack-a03
+        address: 192.0.2.12
+        role: control-plane
+      master-2:
+        machine: rack-a04
+        address: 192.0.2.13
+        role: control-plane
+        tags: [vip]
+      worker-0:
+        machine: rack-a05
+        address: 192.0.2.14
+        role: worker

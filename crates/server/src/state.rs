@@ -195,7 +195,7 @@ impl Tab {
     }
 
     /// Where each visible pane and border goes inside `area`.
-    pub fn place(&self, area: Rect) -> (Vec<(u64, Rect)>, Vec<Border>) {
+    pub fn outer_rects(&self, area: Rect) -> (Vec<(u64, Rect)>, Vec<Border>) {
         let (mut panes, mut borders) = (Vec::new(), Vec::new());
         if self.zoom {
             let rect = if self.floating && area.w >= 32 && area.h >= 10 {
@@ -214,6 +214,25 @@ impl Tab {
             self.tree.place(area, &mut panes, &mut borders);
         }
         (panes, borders)
+    }
+
+    pub fn place(&self, area: Rect) -> (Vec<(u64, Rect)>, Vec<Border>) {
+        let (mut panes, borders) = self.outer_rects(area);
+        for (id, r) in &mut panes {
+            self.reserve_header(*id, r);
+        }
+        (panes, borders)
+    }
+
+    /// Reserve a row outside the PTY so identity labels never obscure output.
+    pub fn reserve_header(&self, id: u64, r: &mut Rect) -> Option<&str> {
+        let host = self.pane(id)?.host.as_deref()?;
+        if r.h < 3 || !crate::inventory::qualified(host) {
+            return None;
+        }
+        r.y += 1;
+        r.h -= 1;
+        Some(host)
     }
 
     fn relayout(&mut self, area: Rect) {
@@ -292,6 +311,8 @@ pub enum Ui {
     Resize,
     Hosts {
         all: Vec<String>,
+        selected: Vec<String>,
+        details: bool,
         filter: String,
         sel: usize,
     },
@@ -386,6 +407,7 @@ pub struct State {
     last_completion: Option<Instant>,
     pending_clip: Option<(u64, Instant, String)>,
     pub size: (u16, u16),
+    pub collapsed: std::collections::BTreeSet<String>,
     pub config: Config,
     pub awaiting_key: bool,
     pub kitty: bool,
@@ -412,6 +434,7 @@ impl State {
             position: 0,
             last_completion: None,
             size: (80, 24),
+            collapsed: Default::default(),
             config,
             awaiting_key: false,
             kitty: false,
@@ -447,6 +470,34 @@ impl State {
             w: (w - x).max(1),
             h: h.saturating_sub(y + u16::from(x > 0 && h >= 24)).max(1),
         }
+    }
+
+    pub fn fleet_rows(&self, area: Rect) -> Vec<(usize, &str)> {
+        let mut rows = Vec::new();
+        if self.config.inventory.is_empty() || area.x < 12 {
+            return rows;
+        }
+        let mut y = self
+            .sidebar_agents(area)
+            .last()
+            .map_or(self.workspaces.len() + 4, |(y, _, _)| y + 3);
+        let limit = usize::from(area.y + area.h);
+        let mut last = "";
+        for (id, m) in &self.config.inventory {
+            if y >= limit {
+                break;
+            }
+            if last != m.cluster {
+                last = &m.cluster;
+                rows.push((y, last));
+                y += 1;
+            }
+            if !self.collapsed.contains(last) && y < limit {
+                rows.push((y, id));
+                y += 1
+            }
+        }
+        rows
     }
 
     /// Only show complete entries. Rendering and mouse hit testing share this order.
@@ -1267,6 +1318,8 @@ impl State {
             }
             Ui::Hosts {
                 all,
+                mut selected,
+                mut details,
                 mut filter,
                 mut sel,
             } => {
@@ -1276,6 +1329,30 @@ impl State {
                     .collect();
                 match key {
                     Key::Esc | Key::Ctrl('c') => return,
+                    Key::Ctrl('d') => details = !details,
+                    Key::Tab => {
+                        if let Some(h) = shown.get(sel) {
+                            if selected.contains(h) {
+                                selected.retain(|v| v != *h)
+                            } else if selected.len() < 64 {
+                                selected.push(h.to_string())
+                            }
+                        }
+                    }
+                    Key::Enter | Key::Ctrl('g' | 'v' | 't') if !selected.is_empty() => {
+                        let layout = match key {
+                            Key::Ctrl('g') => "grid",
+                            Key::Ctrl('t') => "horizontal",
+                            Key::Ctrl('v') => "vertical",
+                            _ => "tabs",
+                        };
+                        match crate::inventory::tabs(&selected, layout)
+                            .and_then(|tabs| self.add_workspace("fleet", &tabs, false, spawn))
+                        {
+                            Ok(_) => return,
+                            Err(e) => self.message = Some(e),
+                        }
+                    }
                     Key::Enter | Key::Ctrl('o') => {
                         if let Some(host) = shown.get(sel) {
                             if key == Key::Enter {
@@ -1307,13 +1384,19 @@ impl State {
                         filter.pop();
                         sel = 0;
                     }
-                    Key::Char(c) if filter.len() < MAX_NAME && !c.is_whitespace() => {
+                    Key::Char(c) if filter.len() < MAX_NAME && !c.is_control() => {
                         filter.push(c);
                         sel = 0;
                     }
                     _ => {}
                 }
-                self.ui = Ui::Hosts { all, filter, sel };
+                self.ui = Ui::Hosts {
+                    all,
+                    filter,
+                    sel,
+                    selected,
+                    details,
+                };
             }
             Ui::Resize => {
                 let dir = match key {
@@ -1489,6 +1572,9 @@ impl State {
         } else {
             filter
         };
+        if let Some(m) = self.config.inventory.get(host) {
+            return m.matches(query);
+        }
         query.is_empty()
             || host
                 .as_bytes()
@@ -1496,12 +1582,15 @@ impl State {
                 .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
     }
 
-    pub fn show_hosts(&mut self, all: Vec<String>) {
+    pub fn show_hosts(&mut self, mut all: Vec<String>) {
+        all.splice(..0, self.config.inventory.keys().cloned());
         if all.is_empty() {
             self.message = Some("no hosts found in ~/.ssh/config".into());
         } else if self.ui == Ui::Normal {
             self.ui = Ui::Hosts {
                 all,
+                selected: vec![],
+                details: false,
                 filter: String::new(),
                 sel: 0,
             };
@@ -2178,6 +2267,32 @@ impl State {
                 return;
             };
             if !m.release && m.button == 0 {
+                if let Some(id) = self
+                    .fleet_rows(area)
+                    .into_iter()
+                    .find(|(y, _)| *y == usize::from(m.y))
+                    .map(|(_, id)| id.to_owned())
+                {
+                    if !id.contains('/') {
+                        if !self.collapsed.remove(&id) {
+                            self.collapsed.insert(id);
+                        }
+                    } else if let Some((wi, ti, pid)) =
+                        self.workspaces.iter().enumerate().find_map(|(wi, w)| {
+                            w.tabs.iter().enumerate().find_map(|(ti, t)| {
+                                t.panes
+                                    .iter()
+                                    .find(|p| !p.dead && p.host.as_ref() == Some(&id))
+                                    .map(|p| (wi, ti, p.id))
+                            })
+                        })
+                    {
+                        self.go(wi, ti, pid);
+                    } else {
+                        self.open_host(id, spawn)
+                    }
+                    return;
+                }
                 let agent = self
                     .sidebar_agents(area)
                     .find(|(y, _, _)| (*y..=*y + 1).contains(&usize::from(m.y)))
@@ -2755,6 +2870,8 @@ mod tests {
         s.ui = Ui::Picker(9);
         assert!(visible(&s, "project9"));
         s.ui = Ui::Hosts {
+            selected: vec![],
+            details: false,
             all: (0..10).map(|i| format!("host{i}")).collect(),
             filter: String::new(),
             sel: 9,

@@ -289,6 +289,9 @@ pub fn scroll_badge(s: &State, p: &PaneRt, r: Rect) -> Option<(usize, String)> {
 
 fn production_badge(s: &State, p: &PaneRt) -> Option<String> {
     let host = p.host.as_ref()?;
+    if crate::inventory::qualified(host) {
+        return None;
+    }
     s.config
         .host(host)
         .production
@@ -318,7 +321,7 @@ pub fn compose(s: &State) -> Screen {
         || matches!(s.ui, Ui::Prompt(crate::state::Prompt::Search, _));
 
     if let Some(tab) = s.tab() {
-        let (panes, borders) = tab.place(area);
+        let (mut panes, borders) = tab.outer_rects(area);
         let focus = panes
             .iter()
             .find(|(id, _)| *id == tab.focus)
@@ -377,6 +380,37 @@ pub fn compose(s: &State) -> Screen {
                 }
             }
         }
+        for (id, rect) in &mut panes {
+            let y = rect.y;
+            let Some(host) = tab.reserve_header(*id, rect) else {
+                continue;
+            };
+            let Some(line) = lines.get_mut(y as usize) else {
+                continue;
+            };
+            let start = rect.x as usize;
+            let end = (start + usize::from(rect.w)).min(w);
+            let Some(header) = line.get_mut(start..end) else {
+                continue;
+            };
+            let (label, fg, bg) = if let Some(m) = s.config.inventory.get(host) {
+                let flag = if m.style.production { "PROD " } else { "" };
+                let label = format!("{flag}{} {} · {}", m.name, m.machine, m.cluster);
+                if m.style.production {
+                    (label, Color::Indexed(15), Color::Indexed(1))
+                } else {
+                    (
+                        label,
+                        if *id == tab.focus { t.accent } else { t.dim },
+                        t.bar_bg,
+                    )
+                }
+            } else {
+                (format!("{host} unavailable"), t.waiting, t.bar_bg)
+            };
+            fill(header, 0, header.len(), bg);
+            put(header, 0, &label, fg, bg, attr::BOLD);
+        }
         for (id, r) in &panes {
             let Some(p) = tab.pane(*id) else { continue };
             let (rx, ry) = (r.x as usize, r.y as usize);
@@ -398,7 +432,7 @@ pub fn compose(s: &State) -> Screen {
                 put(
                     &mut lines[ry.min(h - 1)],
                     at,
-                    &badge,
+                    &badge.chars().take(r.w as usize).collect::<String>(),
                     Color::Indexed(15),
                     Color::Indexed(1),
                     attr::BOLD,
@@ -677,7 +711,68 @@ pub fn compose(s: &State) -> Screen {
                 0,
             );
         }
+        for (y, id) in s.fleet_rows(area) {
+            let (label, color) = if let Some(m) = s.config.inventory.get(id) {
+                let mut status = "○";
+                for p in s
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| &w.tabs)
+                    .flat_map(|t| &t.panes)
+                    .filter(|p| p.host.as_deref() == Some(id))
+                {
+                    if p.dead {
+                        status = "×"
+                    } else {
+                        status = "●";
+                        break;
+                    }
+                }
+                let mark = if m.style.production { "PROD " } else { "" };
+                (
+                    format!(" {status} {mark}{} {}", m.name, m.machine),
+                    m.style.color.unwrap_or(t.accent),
+                )
+            } else {
+                (
+                    format!("{} {id}", if s.collapsed.contains(id) { "+" } else { "−" }),
+                    t.dim,
+                )
+            };
+            put(&mut lines[y][..x0 - 1], 1, &label, color, t.sidebar_bg, 0);
+        }
         if side < h
+            && let Some(p) = s.focused()
+            && let Some(m) = p.host.as_ref().and_then(|id| s.config.inventory.get(id))
+        {
+            let bar = &mut lines[h - 1];
+            fill(bar, 0, w, t.bar_bg);
+            let env = if m.style.production {
+                "PROD".into()
+            } else {
+                m.environment.to_ascii_uppercase()
+            };
+            let end = put(
+                bar,
+                0,
+                &format!(" {env} "),
+                m.style.color.unwrap_or(t.accent),
+                t.bar_bg,
+                attr::BOLD,
+            );
+            let state = if p.dead { "OFFLINE" } else { "SSH" };
+            put(
+                bar,
+                end,
+                &format!(
+                    "{} · {} │ {} │ {state} {} │ {} {}",
+                    m.name, m.machine, m.cluster, m.user, m.site, m.tags
+                ),
+                t.bar_fg,
+                t.bar_bg,
+                0,
+            );
+        } else if side < h
             && let Some(ws) = s.workspaces.get(s.ws)
         {
             let bar = &mut lines[h - 1];
@@ -929,49 +1024,97 @@ pub fn compose(s: &State) -> Screen {
             }
             overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }
-        Ui::Hosts { all, filter, sel } => {
-            let open: std::collections::HashSet<_> = s
-                .workspaces
-                .iter()
-                .flat_map(|w| &w.tabs)
-                .flat_map(|t| &t.panes)
-                .filter(|p| !p.dead)
-                .filter_map(|p| p.host.as_deref())
-                .collect();
-            let body: Vec<(String, bool)> = all
-                .iter()
-                .filter(|host| s.host_matches(host, filter))
-                .enumerate()
-                .skip(sel.saturating_sub(rows.saturating_sub(3)))
-                .take(rows.saturating_sub(2).max(1))
-                .map(|(i, host)| {
-                    (
-                        {
-                            let prod = s.config.host(host).production;
-                            let active = if open.contains(host.as_str()) {
-                                "  OPEN"
-                            } else {
-                                ""
-                            };
-                            if prod && host.len() + 10 > cols {
-                                format!("PROD  {host}{active}")
-                            } else {
-                                format!("{host}{}{active}", if prod { "  PROD" } else { "" })
-                            }
-                        },
-                        i == *sel,
-                    )
-                })
-                .collect();
-            overlay(
-                &mut lines,
-                x0,
-                cols,
-                rows,
-                &format!("ssh to: {filter}    ! PROD   Ctrl+O existing   Enter new"),
-                &body,
-                s,
-            );
+        Ui::Hosts {
+            all,
+            filter,
+            sel,
+            selected,
+            details,
+        } => {
+            if *details
+                && let Some(m) = all
+                    .iter()
+                    .filter(|h| s.host_matches(h, filter))
+                    .nth(*sel)
+                    .and_then(|h| s.config.inventory.get(h))
+            {
+                let body = m
+                    .details()
+                    .into_iter()
+                    .map(|s| (s, false))
+                    .collect::<Vec<_>>();
+                overlay(
+                    &mut lines,
+                    x0,
+                    cols,
+                    rows,
+                    "Machine · Ctrl+D back",
+                    &body,
+                    s,
+                );
+            } else {
+                let open: std::collections::HashSet<_> = s
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| &w.tabs)
+                    .flat_map(|t| &t.panes)
+                    .filter(|p| !p.dead)
+                    .filter_map(|p| p.host.as_deref())
+                    .collect();
+                let body: Vec<(String, bool)> = all
+                    .iter()
+                    .filter(|host| s.host_matches(host, filter))
+                    .enumerate()
+                    .skip(sel.saturating_sub(rows.saturating_sub(3)))
+                    .take(rows.saturating_sub(2).max(1))
+                    .map(|(i, host)| {
+                        (
+                            {
+                                let prod = s.config.host(host).production;
+                                let active = if open.contains(host.as_str()) {
+                                    "  OPEN"
+                                } else {
+                                    ""
+                                };
+                                let mark = if selected.contains(host) { "* " } else { "" };
+                                if let Some(m) = s.config.inventory.get(host) {
+                                    let env = if prod { "PROD" } else { &m.environment };
+                                    format!(
+                                        "{mark}{env} {host}{active}  {}  {}  {} {}",
+                                        m.machine, m.address, m.role, m.tags
+                                    )
+                                } else if prod && host.len() + 10 > cols {
+                                    format!("{mark}PROD  {host}{active}")
+                                } else {
+                                    format!(
+                                        "{mark}{host}{}{active}",
+                                        if prod { "  PROD" } else { "" }
+                                    )
+                                }
+                            },
+                            i == *sel,
+                        )
+                    })
+                    .collect();
+                overlay(
+                    &mut lines,
+                    x0,
+                    cols,
+                    rows,
+                    &if !selected.is_empty() {
+                        format!(
+                            "{} selected · Enter tabs · ^G grid · ^T/^V splits",
+                            selected.len()
+                        )
+                    } else if !s.config.inventory.is_empty() {
+                        format!("ssh to: {filter}   ^D details   Tab mark   ^O focus")
+                    } else {
+                        format!("ssh to: {filter}    ! PROD   Ctrl+O existing   Enter new")
+                    },
+                    &body,
+                    s,
+                );
+            }
         }
         Ui::Menu { x, y, items, sel } => {
             let (left, top) = s.menu_corner(*x, *y, items.len());
