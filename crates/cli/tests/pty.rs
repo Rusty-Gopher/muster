@@ -740,6 +740,9 @@ fn fr_04_a_phone_sized_screen_packs_tabs_and_marks_the_hidden_ones() {
     for n in 2..=5 {
         a.prefix("c");
         a.wait_bar(&format!(" {n} shell "));
+        // A prompt arriving after we switch tabs is background activity.
+        // Wait for this shell so the test measures idle tab widths.
+        a.wait_for("$");
     }
     let row = |a: &Client| a.screen[0].clone();
     assert!(
@@ -761,13 +764,21 @@ fn fr_04_a_phone_sized_screen_packs_tabs_and_marks_the_hidden_ones() {
     a.keys("\x1b[<0;1;1M\x1b[<0;1;1m");
     a.settle();
     assert!(list(&s).contains("  1 shell *"), "{}", list(&s));
-    let more = row(&a).chars().position(|c| c == '›').unwrap() + 1;
-    a.keys(&format!(
-        "\x1b[<0;{more};1M\x1b[<0;{more};1m\x1b[<0;{more};1M\x1b[<0;{more};1m"
-    ));
+    // Each click advances to the first hidden tab. Read the updated target
+    // because activity marks can change the width of the preceding tabs.
+    for expected in [3, 4] {
+        let more = row(&a).chars().position(|c| c == '›').unwrap() + 1;
+        a.keys(&format!("\x1b[<0;{more};1M\x1b[<0;{more};1m"));
+        a.settle();
+        assert!(
+            list(&s).contains(&format!("  {expected} shell *")),
+            "{}",
+            list(&s)
+        );
+        assert!(!a.bar().contains("rename tab"));
+    }
+    a.prefix("3");
     a.settle();
-    assert!(list(&s).contains("  3 shell *"), "{}", list(&s));
-    assert!(!a.bar().contains("rename tab"));
     a.prefix("T");
     a.wait_bar("rename tab");
     a.keys("\x7f\x7f\x7f\x7f\x7fa-very-long-production-name\r");

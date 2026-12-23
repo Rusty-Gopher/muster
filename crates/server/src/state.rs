@@ -2490,6 +2490,31 @@ mod tests {
     }
 
     #[test]
+    fn current_tab_reclaims_activity_marker_before_the_cleanup_tick() {
+        let (mut s, _rx) = state(b"");
+        s.size = (22, 20);
+        for id in 2..=5 {
+            s.workspaces[0].tabs.push(Tab::new(pane(id, b"").0));
+        }
+        let ws = &mut s.workspaces[0];
+        ws.active = 2;
+        ws.tabs[2].name = Some("a-very-long-production-name".into());
+        let title = |s: &State| {
+            crate::compose::tabbar_items(s)
+                .into_iter()
+                .find(|i| i.hit == TabHit::Tab(2))
+                .unwrap()
+                .text
+        };
+        let before = title(&s);
+        assert!(before.contains(" 3 a-very-long-p"));
+        s.focused_mut().unwrap().active = true;
+        assert_eq!(title(&s), before);
+        s.focused_mut().unwrap().status = Status::Blocked;
+        assert!(title(&s).contains("! 3"));
+    }
+
+    #[test]
     fn sidebar_prioritizes_waiting_panes_and_clicks_the_displayed_entry() {
         let (mut s, _rx) = state(b"");
         s.focused_mut().unwrap().status = Status::Working;

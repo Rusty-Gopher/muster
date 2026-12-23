@@ -99,12 +99,12 @@ fn display_mark(ch: char, ascii: bool) -> char {
     }
 }
 
-fn mark(tab: &crate::state::Tab) -> Option<(char, Color)> {
+fn mark(tab: &crate::state::Tab, visible: bool) -> Option<(char, Color)> {
     if tab.dead() {
         return Some(('×', Color::Indexed(9)));
     }
     match tab.status() {
-        Status::Unknown if tab.active() => return Some(('·', Color::Indexed(244))),
+        Status::Unknown if !visible && tab.active() => return Some(('·', Color::Indexed(244))),
         _ => {}
     }
     match tab.status() {
@@ -181,7 +181,7 @@ pub fn tabbar_items(s: &State) -> Vec<TabItem> {
         .iter()
         .enumerate()
         .map(|(ti, tab)| {
-            let state = mark(tab).map_or(String::new(), |(ch, _)| {
+            let state = mark(tab, ti == ws.active).map_or(String::new(), |(ch, _)| {
                 format!("{} ", display_mark(ch, s.config.theme.ascii_marks))
             });
             let prod = match tab.host().map(|h| s.config.host(h)) {
@@ -610,7 +610,8 @@ pub fn compose(s: &State) -> Screen {
                 let urgent = ws
                     .tabs
                     .iter()
-                    .filter_map(mark)
+                    .enumerate()
+                    .filter_map(|(ti, tab)| mark(tab, current && ti == ws.active))
                     .min_by_key(|(ch, _)| "!●✓×·".chars().position(|c| c == *ch));
                 if let Some((ch, colour)) = urgent {
                     line[at.saturating_sub(2)] = Cell {
