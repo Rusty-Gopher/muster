@@ -779,18 +779,34 @@ pub fn compose(s: &State) -> Screen {
             overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }
         Ui::Hosts { all, filter, sel } => {
+            let open: std::collections::HashSet<_> = s
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.tabs)
+                .flat_map(|t| &t.panes)
+                .filter(|p| !p.dead)
+                .filter_map(|p| p.host.as_deref())
+                .collect();
             let body: Vec<(String, bool)> = all
                 .iter()
-                .filter(|host| host.contains(filter.as_str()))
+                .filter(|host| s.host_matches(host, filter))
                 .enumerate()
                 .skip(sel.saturating_sub(rows.saturating_sub(3)))
                 .take(rows.saturating_sub(2).max(1))
                 .map(|(i, host)| {
                     (
-                        if s.config.host(host).production {
-                            format!("{host}  PROD")
-                        } else {
-                            host.clone()
+                        {
+                            let prod = s.config.host(host).production;
+                            let active = if open.contains(host.as_str()) {
+                                "  OPEN"
+                            } else {
+                                ""
+                            };
+                            if prod && host.len() + 10 > cols {
+                                format!("PROD  {host}{active}")
+                            } else {
+                                format!("{host}{}{active}", if prod { "  PROD" } else { "" })
+                            }
                         },
                         i == *sel,
                     )
@@ -801,7 +817,7 @@ pub fn compose(s: &State) -> Screen {
                 x0,
                 cols,
                 rows,
-                &format!("ssh to: {filter}"),
+                &format!("ssh to: {filter}    ! PROD   Ctrl+O existing   Enter new"),
                 &body,
                 s,
             );

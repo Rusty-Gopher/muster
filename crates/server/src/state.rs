@@ -379,6 +379,8 @@ pub struct State {
     pub ui: Ui,
     pub sidebar: bool,
     pub message: Option<String>,
+    history: VecDeque<u64>,
+    position: usize,
     last_completion: Option<Instant>,
     pending_clip: Option<(u64, Instant, String)>,
     pub size: (u16, u16),
@@ -404,6 +406,8 @@ impl State {
             sidebar: config.sidebar,
             message: None,
             pending_clip: None,
+            history: VecDeque::new(),
+            position: 0,
             last_completion: None,
             size: (80, 24),
             config,
@@ -754,6 +758,10 @@ impl State {
         let Some(w) = self.workspaces.get(self.ws) else {
             return;
         };
+        if w.tabs.len() >= MAX_TABS {
+            self.message = Some("workspace tab limit reached".into());
+            return;
+        }
         let at = w.active + 1;
         match spawn(
             self,
@@ -1000,7 +1008,16 @@ impl State {
                 Token::Mouse(m) => self.mouse(m, spawn, &mut fx),
             }
         }
-        if self.focused().map(|p| p.id) != before {
+        let after = self.focused().map(|p| p.id);
+        if after != before {
+            if let Some(id) = after
+                && self.history.get(self.position) != Some(&id)
+            {
+                if let Some(previous) = before {
+                    self.remember(previous);
+                }
+                self.remember(id);
+            }
             self.cancel_clipboard();
             self.resize_visible();
         }
@@ -1203,13 +1220,32 @@ impl State {
                 mut filter,
                 mut sel,
             } => {
-                let shown: Vec<&String> =
-                    all.iter().filter(|h| h.contains(filter.as_str())).collect();
+                let shown: Vec<_> = all
+                    .iter()
+                    .filter(|h| self.host_matches(h, &filter))
+                    .collect();
                 match key {
                     Key::Esc | Key::Ctrl('c') => return,
-                    Key::Enter => {
-                        if let Some(host) = shown.get(sel).map(|h| h.to_string()) {
-                            self.open_host(host, spawn);
+                    Key::Enter | Key::Ctrl('o') => {
+                        if let Some(host) = shown.get(sel) {
+                            if key == Key::Enter {
+                                self.open_host(host.to_string(), spawn);
+                            } else {
+                                let id = self
+                                    .workspaces
+                                    .iter()
+                                    .flat_map(|w| &w.tabs)
+                                    .flat_map(|t| &t.panes)
+                                    .find(|p| !p.dead && p.host.as_ref() == Some(*host))
+                                    .map(|p| p.id);
+                                if let Some(id) = id
+                                    && let Some((wi, ti)) = self.locate(id)
+                                {
+                                    self.go(wi, ti, id);
+                                } else {
+                                    self.message = Some("no open SSH pane for this host".into());
+                                }
+                            }
                         }
                         return;
                     }
@@ -1394,6 +1430,22 @@ impl State {
         }
     }
 
+    pub fn host_matches(&self, host: &str, filter: &str) -> bool {
+        let query = if let Some(q) = filter.strip_prefix('!') {
+            if !self.config.host(host).production {
+                return false;
+            }
+            q
+        } else {
+            filter
+        };
+        query.is_empty()
+            || host
+                .as_bytes()
+                .windows(query.len())
+                .any(|part| part.eq_ignore_ascii_case(query.as_bytes()))
+    }
+
     pub fn show_hosts(&mut self, all: Vec<String>) {
         if all.is_empty() {
             self.message = Some("no hosts found in ~/.ssh/config".into());
@@ -1564,6 +1616,43 @@ impl State {
         first.extend(working);
         first.extend(done);
         first
+    }
+
+    // Runtime IDs only. Never replay keys or retain command text.
+    fn remember(&mut self, id: u64) {
+        if self.history.get(self.position) == Some(&id) {
+            return;
+        }
+        self.history.truncate(self.position + 1);
+        if self.history.len() == 32 {
+            self.history.pop_front();
+        }
+        self.history.push_back(id);
+        self.position = self.history.len() - 1;
+    }
+
+    fn navigate(&mut self, forward: bool) {
+        if let Some(id) = self.focused().map(|p| p.id) {
+            self.remember(id);
+        }
+        let mut i = self.position;
+        while let Some(next) = i.checked_add_signed(if forward { 1 } else { -1 }) {
+            let Some(&id) = self.history.get(next) else {
+                break;
+            };
+            i = next;
+            if self.history.get(self.position) != Some(&id)
+                && let Some((wi, ti)) = self.locate(id)
+                && self.workspaces[wi].tabs[ti]
+                    .pane(id)
+                    .is_some_and(|p| !p.dead)
+            {
+                self.position = i;
+                self.go(wi, ti, id);
+                return;
+            }
+        }
+        self.message = Some("end of pane history".into());
     }
 
     fn go(&mut self, wi: usize, ti: usize, id: u64) {
@@ -1838,6 +1927,7 @@ impl State {
                     t.focus = id;
                 }
             }
+            Action::Back | Action::Forward => self.navigate(action == Action::Forward),
             Action::JumpBlocked => self.jump_blocked(),
             Action::Goto => {
                 self.ui = Ui::Goto {
@@ -2549,6 +2639,20 @@ mod tests {
         assert!(s.note(2, event()).bell);
         assert!(!s.note(2, event()).bell);
         assert_eq!(s.workspaces[0].tabs[1].status(), Status::Unknown);
+    }
+    #[test]
+    fn ns_23_bounded_history_discards_forward_branch() {
+        let (mut s, _) = state(b"");
+        for id in 1..=64 {
+            s.remember(id);
+        }
+        assert_eq!(s.history.len(), 32);
+        assert_eq!(s.history.front(), Some(&33));
+        s.position = 2;
+        s.remember(99);
+        assert_eq!(s.history, VecDeque::from([33, 34, 35, 99]));
+        assert!(!s.host_matches("devbox", "db"));
+        assert!(!s.host_matches("db", "!"));
     }
     #[test]
     fn ns_02_agent_filter() {

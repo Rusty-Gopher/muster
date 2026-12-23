@@ -2269,3 +2269,53 @@ fn ns_21_completion_in_a_hidden_pane() {
     assert_eq!(a.bells, 1);
     assert!(!list(&s).contains("[done]"));
 }
+
+#[test]
+fn ns_22_production_filter_and_reuse() {
+    let s = ssh_server("ns22", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.prefix("s");
+    a.wait_for("ssh to:");
+    a.keys("!DB\r");
+    a.wait_for("FAKE-SSH 2 args: -- db-prod");
+    a.prefix("1");
+    a.wait_bar(" 1 ");
+    a.prefix("s");
+    a.wait_for("db-prod  PROD  OPEN");
+    a.keys("!\x0f");
+    a.wait_for("FAKE-SSH 2 args: -- db-prod");
+    assert_eq!(
+        std::fs::read_to_string(s.dir.join("ssh-args")).unwrap(),
+        "-- db-prod\n"
+    );
+}
+
+#[test]
+fn ns_23_back_forward_and_closed_panes() {
+    let s = server("ns23");
+    let mut a = attach(&s, hello(100, 30));
+    let first = a.value("echo $$");
+    a.prefix("v");
+    a.wait_for("│");
+    let second = a.value("echo $$");
+    a.prefix("c");
+    a.settle();
+    let third = a.value("echo $$");
+    a.prefix("{");
+    a.settle();
+    assert_eq!(a.value("echo $$"), second);
+    a.prefix("{");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+    a.prefix("}");
+    a.settle();
+    assert_eq!(a.value("echo $$"), second);
+    a.prefix("}");
+    a.settle();
+    assert_eq!(a.value("echo $$"), third);
+    a.keys("exit\r");
+    a.wait_for("│");
+    a.prefix("{");
+    a.settle();
+    assert_eq!(a.value("echo $$"), first);
+}
