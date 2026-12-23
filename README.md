@@ -11,25 +11,25 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.5.0/muster_0.5.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.6.0/muster_0.6.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
 
 ```sh
 cd "$HOME/Downloads" &&
-echo 'bfe5f721064b32c31b62bc184c462fd9ded829e3706e6a6f4995277aafb926c6  muster_0.5.0-1_amd64.deb' | sha256sum -c - &&
-sudo apt install ./muster_0.5.0-1_amd64.deb
+echo '58e0677278b338985d5e93a8747be8a60da2c2a06d46bc03cffd1dbc2d3074bb  muster_0.6.0-1_amd64.deb' | sha256sum -c - &&
+sudo apt install ./muster_0.6.0-1_amd64.deb
 ```
 
-Expect `muster 0.5.0`. Existing sessions keep running their original server.
-Open a separate terminal outside Muster and run `/usr/bin/muster -s release-050`
+Expect `muster 0.6.0`. Existing sessions keep running their original server.
+Open a separate terminal outside Muster and run `/usr/bin/muster -s release-060`
 to try the upgraded server without interrupting those sessions.
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.5.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.6.0 muster
 ```
 
-[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.5.0)
+[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.6.0)
 
 ## Start Muster
 
@@ -67,7 +67,7 @@ From a terminal outside Muster, change to your project directory and run
 ```sh
 muster template new backend
 muster template show backend
-muster -s preview-050 open backend
+muster -s preview-060 open backend
 ```
 
 The first command creates `~/.config/muster/workspaces/backend.toml` once.
