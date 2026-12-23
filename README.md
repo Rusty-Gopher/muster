@@ -9,33 +9,25 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
-The packaged release below is v0.3.0. To try the v0.4.0 features from
-this checkout, run these commands in the repository with Rust 1.97+.
-
-```sh
-cargo build --release --locked
-export PATH="$PWD/target/release:$PATH"
-muster -s preview-040
-```
-
-This starts a separate session. The PATH change applies to the current
-shell and its children.
-
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.3.0/muster_0.3.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.4.0/muster_0.4.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
 
 ```sh
 cd "$HOME/Downloads" &&
-echo '40950964fc990827f727ad0aa0ae3c6fd30489c3b802984d1e9a502d389093ec  muster_0.3.0-1_amd64.deb' | sha256sum -c - &&
-sudo apt install ./muster_0.3.0-1_amd64.deb
+echo '4ad80839e9141e9052667223831903e82014e95c51f1e5f4f55e4d039155e3e9  muster_0.4.0-1_amd64.deb' | sha256sum -c - &&
+sudo apt install ./muster_0.4.0-1_amd64.deb
 ```
+
+Expect `muster 0.4.0`. Existing sessions keep running their original server.
+Open a separate terminal outside Muster and run `/usr/bin/muster -s release-040`
+to try the upgraded server without interrupting those sessions.
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.3.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.4.0 muster
 ```
 
-[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.3.0)
+[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.4.0)
 
 ## Start Muster
 
