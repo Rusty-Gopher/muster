@@ -77,11 +77,13 @@ impl Guard {
         out: &mut Vec<u8>,
         osc: &mut Vec<u8>,
         found: &mut Option<Status>,
+        completed: &mut bool,
     ) {
         for &b in input {
             match (*self, b) {
                 (Guard::Esc | Guard::OscEsc(_) | Guard::DropEsc, b']') => osc.clear(),
                 (Guard::Osc(_), 0x07) | (Guard::OscEsc(_), b'\\') => {
+                    *completed |= osc == b"7717;complete";
                     if let Some(s) = Status::parse(osc) {
                         *found = Some(s);
                     }
@@ -214,6 +216,7 @@ pub struct Notes {
     /// Text the pane wants on the clipboard (OSC 52 write).
     pub copy: Option<String>,
     pub bell: bool,
+    pub completed: bool,
     pub status: Option<Status>,
 }
 
@@ -303,9 +306,15 @@ impl Pane {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut clean = Vec::with_capacity(bytes.len());
         let mut status = None;
-        self.guard
-            .filter(bytes, &mut clean, &mut self.osc, &mut status);
-        if let Some(s) = status {
+        let mut completed = false;
+        self.guard.filter(
+            bytes,
+            &mut clean,
+            &mut self.osc,
+            &mut status,
+            &mut completed,
+        );
+        if status.is_some() || completed {
             let now = Instant::now();
             if self
                 .status_window
@@ -316,7 +325,8 @@ impl Pane {
             }
             self.status_count += 1;
             if self.status_count <= STATUS_PER_SECOND {
-                self.notes.status = Some(s);
+                self.notes.status = status.or(self.notes.status);
+                self.notes.completed |= completed;
             }
         }
         if self.sync_until.is_some_and(|d| d <= Instant::now()) {
@@ -1101,9 +1111,15 @@ mod tests {
     fn sr_14_endless_osc_is_cut_off() {
         let mut out = Vec::new();
         let mut g = Guard::default();
-        g.filter(b"\x1b]0;", &mut out, &mut Vec::new(), &mut None);
+        g.filter(b"\x1b]0;", &mut out, &mut Vec::new(), &mut None, &mut false);
         for _ in 0..1000 {
-            g.filter(&[b'A'; 1000], &mut out, &mut Vec::new(), &mut None);
+            g.filter(
+                &[b'A'; 1000],
+                &mut out,
+                &mut Vec::new(),
+                &mut None,
+                &mut false,
+            );
         }
         assert!(out.len() <= MAX_OSC + 8, "{}", out.len());
         g.filter(
@@ -1111,6 +1127,7 @@ mod tests {
             &mut out,
             &mut Vec::new(),
             &mut None,
+            &mut false,
         );
         assert!(out.ends_with(b"\x18ok\x1b]2;short\x1b\\done"));
 
@@ -1251,4 +1268,15 @@ mod tests {
         p.end_sync();
         p.snapshot();
     }
+}
+
+#[test]
+fn ns_21_only_exact_completion_is_recognized() {
+    let mut p = Pane::new(40, 8, 0);
+    p.feed(b"\x1b]7717;complete;payload\x07");
+    assert!(!p.notes.completed);
+    p.feed(b"\x1b]7717;state=working\x07\x1b]7717;comp");
+    p.feed(b"lete\x07");
+    assert!(p.notes.completed);
+    assert_eq!(p.notes.status, Some(Status::Working));
 }

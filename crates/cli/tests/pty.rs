@@ -2254,3 +2254,18 @@ fn ns_19_20_float_inspect_and_restore() {
     assert_eq!(a.value("stty size"), "29 50");
     assert_eq!(a.value("echo $$"), pid);
 }
+
+#[test]
+fn ns_21_completion_in_a_hidden_pane() {
+    let s = server_with("ns21", "completion_alerts=true");
+    let mut a = attach(&s, hello(100, 30));
+    assert!(!muster(&s.dir, &["done"]).0);
+    a.keys(&format!(
+        "sleep 1; '{}' done\r",
+        env!("CARGO_BIN_EXE_muster")
+    ));
+    a.prefix("c");
+    a.wait_bar("completion reported by pane");
+    assert_eq!(a.bells, 1);
+    assert!(!list(&s).contains("[done]"));
+}

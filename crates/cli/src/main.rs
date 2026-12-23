@@ -21,6 +21,7 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster done         report command completion from a Muster pane
   muster git          show branch and changed entry count
   muster review [--staged] [--view]   show local tracked changes
   muster worktree list | pick | open PATH   list roots or start a shell in one
@@ -294,6 +295,11 @@ fn main() -> ExitCode {
         ["restore"] => muster_server::preview_layout(session),
         ["resume",agent]=>recovery::resume(agent,None),
         ["resume",agent,id]=>recovery::resume(agent,Some(id)),
+        ["done"]=>{
+            if std::env::var("MUSTER").as_deref()==Ok("1") && rustix::termios::isatty(std::io::stdout()){
+                std::io::stdout().write_all(b"\x1b]7717;complete\x07").map(|_|String::new()).map_err(|e|e.to_string())
+            }else{Err("done needs a Muster terminal".into())}
+        }
         ["git"] => project::status(),
         ["review"] => project::review(false),
         ["review", "--staged"] => project::review(true),

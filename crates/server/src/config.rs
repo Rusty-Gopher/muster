@@ -249,6 +249,7 @@ pub struct Config {
     /// The `ssh` program; the system one when unset.
     pub ssh: Option<String>,
     pub bell: bool,
+    pub completion_alerts: bool,
     pub hosts: Vec<(String, HostStyle)>,
 }
 
@@ -286,6 +287,7 @@ impl Default for Config {
             opener: None,
             ssh: None,
             bell: true,
+            completion_alerts: false,
             hosts: Vec::new(),
         }
     }
@@ -552,6 +554,7 @@ impl Config {
                     _ => return Err(bad(k, "must be ctrl plus a letter, like \"ctrl+b\"")),
                 },
                 ("mouse", Value::Boolean(b)) => c.mouse = *b,
+                ("completion_alerts", Value::Boolean(b)) => c.completion_alerts = *b,
                 ("bell", Value::Boolean(b)) => c.bell = *b,
                 ("ssh", Value::String(p)) if p.starts_with('/') => c.ssh = Some(p.clone()),
                 ("hosts", Value::Table(t)) => {

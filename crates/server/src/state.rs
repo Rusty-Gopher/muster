@@ -379,6 +379,7 @@ pub struct State {
     pub ui: Ui,
     pub sidebar: bool,
     pub message: Option<String>,
+    last_completion: Option<Instant>,
     pending_clip: Option<(u64, Instant, String)>,
     pub size: (u16, u16),
     pub config: Config,
@@ -403,6 +404,7 @@ impl State {
             sidebar: config.sidebar,
             message: None,
             pending_clip: None,
+            last_completion: None,
             size: (80, 24),
             config,
             awaiting_key: false,
@@ -632,6 +634,22 @@ impl State {
             pane.status_since = Instant::now();
             if let Some(name) = label.as_ref().filter(|_| out.bell) {
                 self.message = Some(format!("waiting for you: {name}"));
+            }
+        }
+        if notes.completed
+            && hidden
+            && bell_on
+            && self.config.completion_alerts
+            && !out.bell
+            && self
+                .last_completion
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.last_completion = Some(Instant::now());
+            out.bell = true;
+            out.redraw = true;
+            if self.pending_clip.is_none() {
+                self.message = Some(format!("completion reported by pane {id}"));
             }
         }
         if let Some(text) = notes
@@ -2515,6 +2533,22 @@ mod tests {
             sel: 0,
         };
         assert!(visible(&s, "WAIT 0m #1 shell"));
+    }
+    #[test]
+    fn ns_21_completion_is_opt_in_hidden_and_limited() {
+        let (mut s, _) = state(b"");
+        let (other, _) = pane(2, b"");
+        s.workspaces[0].tabs.push(Tab::new(other));
+        let event = || Notes {
+            completed: true,
+            ..Notes::default()
+        };
+        assert!(!s.note(2, event()).bell);
+        s.config.completion_alerts = true;
+        assert!(!s.note(1, event()).bell);
+        assert!(s.note(2, event()).bell);
+        assert!(!s.note(2, event()).bell);
+        assert_eq!(s.workspaces[0].tabs[1].status(), Status::Unknown);
     }
     #[test]
     fn ns_02_agent_filter() {
