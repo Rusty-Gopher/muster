@@ -9,28 +9,21 @@ and reconnect from another device. Agents can exchange messages through their ow
 
 ## Install
 
-The links below install the published v0.2.0 release. To try the v0.3.0
-features described here from this checkout, build with Rust 1.97+ and use
-a separate session so your running server stays untouched.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.3.0/muster_0.3.0-1_amd64.deb) to Downloads. Verify the unsigned package before installing it.
 
 ```sh
-cargo build --release --locked
-./target/release/muster -s preview
-```
-
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the package](https://github.com/Rusty-Gopher/muster/releases/download/v0.2.0/muster_0.2.0-1_amd64.deb) to Downloads, then run
-
-```sh
-sudo apt install "$HOME/Downloads/muster_0.2.0-1_amd64.deb"
+cd "$HOME/Downloads" &&
+echo '40950964fc990827f727ad0aa0ae3c6fd30489c3b802984d1e9a502d389093ec  muster_0.3.0-1_amd64.deb' | sha256sum -c - &&
+sudo apt install ./muster_0.3.0-1_amd64.deb
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.2.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.3.0 muster
 ```
 
-[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.2.0)
+[Checksums, upgrade instructions and portable archive](https://github.com/Rusty-Gopher/muster/releases/tag/v0.3.0)
 
 ## Start Muster
 
