@@ -13,7 +13,7 @@ _muster() {
         setup|resume) COMPREPLY=($(compgen -W "claude codex" -- "$cur")) ;;
         inventory) COMPREPLY=($(compgen -W "init validate list show" -- "$cur")) ;;
         fleet) COMPREPLY=($(compgen -W "list open" -- "$cur")) ;;
-        kube) COMPREPLY=($(compgen -W "plan" -- "$cur")) ;;
+        kube) COMPREPLY=($(compgen -W "plan pick run" -- "$cur")) ;;
         --layout) COMPREPLY=($(compgen -W "tabs grid horizontal vertical" -- "$cur")) ;;
         template) COMPREPLY=($(compgen -W "new show" -- "$cur")) ;;
         worktree) COMPREPLY=($(compgen -W "list pick open new" -- "$cur")) ;;

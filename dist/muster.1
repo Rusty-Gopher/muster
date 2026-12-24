@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-23" "muster 0.7.0" "User Commands"
+.TH MUSTER 1 "2026-12-23" "muster 0.8.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -25,6 +25,12 @@ Open matching machines in a workspace using OpenSSH.
 .TP
 .B ssh CLUSTER/HOST
 Open one inventory machine in a workspace.
+.TP
+.B kube pick [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl]
+Choose a context and namespace, then request snapshots on demand.
+.TP
+.B kube run [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl] CONTEXT NAMESPACE ACTION
+Run a supported external client query. Context and namespace remain unchanged.
 .TP
 .B kube plan [oc|kubectl] CONTEXT NAMESPACE ACTION
 Print an external client command for review.

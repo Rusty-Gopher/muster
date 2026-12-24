@@ -1,0 +1,221 @@
+//! Interactive, explicitly requested reads. Nothing in the server calls this module.
+use crate::kube::plan;
+use muster_client::view::table;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+const LIMIT: u64 = 1024 * 1024;
+struct Target<'a> {
+    client: &'a str,
+    via: Option<&'a str>,
+    config: Option<&'a str>,
+}
+
+fn executable(client: &str) -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".local/bin"))
+        .into_iter()
+        .chain(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from))
+        .map(|dir| dir.join(client))
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("install {client} in ~/.local/bin, /usr/local/bin or /usr/bin"))
+}
+
+fn clean(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|c| {
+            matches!(c, '\n' | '\t')
+                || (!c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        })
+        .collect()
+}
+
+impl Target<'_> {
+    fn command(&self, args: &[&str]) -> Result<Vec<String>, String> {
+        let mut query = vec![self.client];
+        query.extend_from_slice(args);
+        let mut cmd = plan(&query)?;
+        if let Some(path) = self.config {
+            if path.is_empty()
+                || path.len() > 512
+                || !path
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+                || path.split('/').any(|p| p == "..")
+            {
+                return Err("invalid kubeconfig path".into());
+            }
+            cmd.insert(1, format!("--kubeconfig={path}"));
+        }
+        if let Some(id) = self.via {
+            if cmd.iter().any(|a| a == "port-forward") {
+                return Err("forwarding requires a local client".into());
+            }
+            let inventory = muster_server::inventory::load()?;
+            let host = inventory.get(id).ok_or("unknown inventory host")?;
+            let mut ssh = host.command(&None).ok_or("missing ssh")?;
+            ssh.splice(
+                1..1,
+                [
+                    "-T",
+                    "-oBatchMode=yes",
+                    "-oStrictHostKeyChecking=yes",
+                    "-oUpdateHostKeys=no",
+                    "-oForwardAgent=no",
+                    "-oClearAllForwardings=yes",
+                    "-oConnectTimeout=6",
+                ]
+                .map(String::from),
+            );
+            // OpenSSH joins remote arguments. Every word must be shell inert.
+            if !cmd.iter().all(|s| {
+                s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-._/:@=".contains(&c))
+            }) {
+                return Err("unsafe remote argument".into());
+            }
+            ssh.extend(cmd);
+            Ok(ssh)
+        } else {
+            cmd[0] = executable(self.client)?
+                .to_str()
+                .ok_or("invalid client path")?
+                .to_owned();
+            Ok(cmd)
+        }
+    }
+
+    fn read(&self, args: &[&str]) -> Result<String, String> {
+        let cmd = self.command(args)?;
+        let mut child = Command::new("/usr/bin/timeout")
+            .args(["-k", "2", "20"])
+            .args(cmd)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start cluster query: {e}"))?;
+        let mut data = Vec::new();
+        let result = child
+            .stdout
+            .take()
+            .ok_or("missing query output")?
+            .take(LIMIT + 1)
+            .read_to_end(&mut data);
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if data.len() as u64 > LIMIT {
+            return Err("result exceeds 1 MiB, narrow the request".into());
+        }
+        result.map_err(|_| "could not read query output")?;
+        if !status.success() {
+            return Err(format!(
+                "cluster query failed ({status}). Check context, access and client availability"
+            ));
+        }
+        Ok(clean(&data))
+    }
+
+    fn pick(&self) -> Result<String, String> {
+        if !rustix::termios::isatty(std::io::stdin()) || !rustix::termios::isatty(std::io::stdout())
+        {
+            return Err("picker needs a terminal".into());
+        }
+        let route = self.via.unwrap_or("local");
+        let text = self.read(&["contexts"])?;
+        let contexts: Vec<_> = text.lines().collect();
+        let Some(i) = table(&contexts, &format!("{route} · context"), true, false)? else {
+            return Ok(String::new());
+        };
+        let ctx = contexts[i];
+        let text = self.read(&[ctx, "default", "namespaces"])?;
+        let names: Vec<_> = text
+            .lines()
+            .skip(1)
+            .filter_map(|s| s.split_whitespace().next())
+            .collect();
+        let Some(i) = table(&names, &format!("{route} · {ctx} · namespace"), true, false)? else {
+            return Ok(String::new());
+        };
+        let ns = names[i];
+        let title = format!("{route} · {ctx} / {ns}");
+        let actions = [
+            "pods",
+            "nodes",
+            "deployments",
+            "events",
+            "health",
+            "metrics",
+            "metrics pods",
+        ];
+        while let Some(i) = table(&actions, &title, true, false)? {
+            let mut args = vec![ctx, ns];
+            args.extend(actions[i].split_whitespace());
+            let data = self.read(&args)?;
+            let rows: Vec<_> = data.lines().collect();
+            if rows.is_empty() {
+                table(&["No results"], &title, false, false)?;
+                continue;
+            }
+            if i != 0 || rows.len() < 2 {
+                table(&rows, &format!("{} · {title}", actions[i]), false, false)?;
+                continue;
+            }
+            while let Some(j) = table(&rows[1..], &format!("Pods · {title}"), true, false)? {
+                let pod = rows[j + 1]
+                    .split_whitespace()
+                    .next()
+                    .ok_or("invalid pod row")?;
+                let choices = ["describe", "logs", "previous"];
+                while let Some(k) = table(&choices, &format!("{pod} · {title}"), true, false)? {
+                    let data = self.read(&[ctx, ns, choices[k], pod]).unwrap_or_else(|e| e);
+                    let data = if data.is_empty() { "No output" } else { &data };
+                    table(
+                        &data.lines().collect::<Vec<_>>(),
+                        &format!("{} · {pod}", choices[k]),
+                        false,
+                        false,
+                    )?;
+                }
+            }
+        }
+        Ok(String::new())
+    }
+}
+
+pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
+    let (via, args) = match args {
+        ["--via", id, tail @ ..] => (Some(*id), tail),
+        _ => (None, args),
+    };
+    let (config, args) = match args {
+        ["--kubeconfig", path, tail @ ..] => (Some(*path), tail),
+        _ => (None, args),
+    };
+    let (client, args) = match args {
+        [c @ ("oc" | "kubectl"), tail @ ..] => (*c, tail),
+        _ => ("kubectl", args),
+    };
+    let target = Target {
+        client,
+        via,
+        config,
+    };
+    match (mode, args) {
+        ("pick", []) => target.pick(),
+        ("run", [_, _, "forward" | "follow", ..]) => Err("streaming is not a snapshot".into()),
+        ("run", _) => target.read(args),
+        _ => Err("expected kube pick [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl]".into()),
+    }
+}
+
+#[test]
+fn untrusted_cluster_output() {
+    assert_eq!(clean(b"ok\x1b]52;a;bad\x07\n"), "ok]52;a;bad\n");
+    for path in ["a;id", "a b", "../secret", "$(id)"] {
+        assert!(run("run", &["--kubeconfig", path, "oc", "contexts"]).is_err());
+    }
+}

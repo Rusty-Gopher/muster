@@ -266,6 +266,30 @@ Templates accept `host = "demo-lab/master-0"`.
 
 ## Cluster checks
 
+Only an explicit `kube pick` or `kube run` starts a cluster client. Starting
+Muster, opening an inventory or moving the selection makes no cluster requests.
+Use a trusted client and kubeconfig. Clients can run configured credential
+helpers. Local clients are found in `~/.local/bin`, `/usr/local/bin`,
+`/usr/bin` or `/bin`.
+
+```sh
+muster kube pick oc
+muster kube run kubectl demo default pods
+muster kube run oc demo apps logs api-0 app
+muster kube pick --via demo-lab/provisioner --kubeconfig cluster/config oc
+```
+
+The picker lists contexts first. Enter requests namespaces, then select a
+resource and press Enter to fetch it. For a pod, choose its description,
+logs or previous logs. Use arrows to scroll, Space to page and q to go back.
+Select the resource again for a new snapshot. Each read is limited to 20
+seconds and 1 MiB. Requests pass an explicit context and namespace without
+changing your defaults.
+
+With `--via`, the installed client runs at the named SSH destination.
+Use the kubeconfig path on that machine. SSH requires an existing trusted
+host key and noninteractive authentication. The kubeconfig stays there.
+
 Preview commands locally with an explicit context and namespace. These
 previews do not start a client, change your current context or open a port.
 

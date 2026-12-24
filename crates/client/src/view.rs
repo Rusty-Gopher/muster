@@ -60,6 +60,17 @@ fn safe(row: &str) -> String {
 
 /// Enter returns a worktree index only. A review has no executable actions.
 pub fn browse(rows: &[&str], review: bool) -> Result<Option<usize>, String> {
+    let title = if review { "Review" } else { "Worktrees" };
+    table(rows, title, !review, review)
+}
+
+/// The title and rows are display data. Selection only returns an index.
+pub fn table(
+    rows: &[&str],
+    title: &str,
+    select: bool,
+    review: bool,
+) -> Result<Option<usize>, String> {
     if rows.is_empty() {
         return Err("No entries".into());
     }
@@ -87,8 +98,10 @@ pub fn browse(rows: &[&str], review: bool) -> Result<Option<usize>, String> {
         let start = sel
             .saturating_sub(page / 2)
             .min(rows.len().saturating_sub(page));
-        let title = if review { "Review" } else { "Worktrees" };
-        let help = if review {
+        let title: String = safe(title).chars().take(width.saturating_sub(12)).collect();
+        let help = if !select && !review {
+            "q back  j/k line  h/l pan  Space/b page"
+        } else if review {
             "q quit  n/N hunk  j/k line  h/l pan  Space/b page"
         } else {
             "Enter open  q cancel  j/k select  h/l pan"
@@ -123,7 +136,7 @@ pub fn browse(rows: &[&str], review: bool) -> Result<Option<usize>, String> {
         let old = sel;
         match key()? {
             b'q' | 3 | 27 => return Ok(None),
-            b'\r' if !review => return Ok(Some(sel)),
+            b'\r' if select => return Ok(Some(sel)),
             b'j' => sel += 1,
             b'k' => sel = sel.saturating_sub(1),
             b'g' => sel = 0,

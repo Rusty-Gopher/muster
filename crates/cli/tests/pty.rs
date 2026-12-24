@@ -2493,3 +2493,84 @@ fn inventory_multi_select_stacked_and_stale_config() {
     a.prefix("R");
     a.wait_bar("close affected SSH panes");
 }
+
+fn demo_client(d: &std::path::Path) {
+    let bin = d.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("oc");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+echo "$*" >> "$HOME/queries"
+case "$*" in
+ *get-contexts*) echo demo ;;
+ *"get namespaces"*) printf 'NAME STATUS\napps Active\n' ;;
+ *"get pods"*) printf 'NAME READY STATUS\napi-0 1/1 Running\n' ;;
+ *"describe pod"*) printf 'Inspecting api-0\033]52;c;evil\007\n' ;;
+ *"get events"*) head -c 1048577 /dev/zero ;;
+ *"get deployments"*) echo private-error >&2; exit 1 ;;
+ *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn kube_explicit_reads_only() {
+    let d = dir("cluster-reads");
+    demo_client(&d);
+    write_config(&d, PLAIN);
+    let s = Server {
+        child: spawn(&d),
+        dir: d,
+    };
+    let start = Instant::now();
+    while !socket_path(&s.dir).exists() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut a = attach(&s, hello(110, 24));
+    a.wait_for("$");
+    let file = s.dir.join("queries");
+    assert!(muster(&s.dir, &["kube", "plan", "oc", "demo", "apps", "pods"]).0);
+    assert!(!muster(&s.dir, &["kube", "run", "oc", "demo", "apps", "delete"]).0);
+    assert!(!file.exists());
+    a.keys(&format!(
+        "'{}' kube pick oc\r",
+        env!("CARGO_BIN_EXE_muster")
+    ));
+    a.wait_for("local · context");
+    a.keys("\r");
+    a.wait_for("local · demo · namespace");
+    a.keys("\r");
+    a.wait_for("metrics pods");
+    a.keys("jk");
+    a.settle();
+    let calls = || std::fs::read_to_string(&file).unwrap().lines().count();
+    assert_eq!(calls(), 2);
+    a.keys("\r");
+    a.wait_for("api-0 1/1 Running");
+    a.keys("\r");
+    a.wait_for("previous");
+    a.keys("\r");
+    a.wait_for("Inspecting api-0");
+    assert_eq!(calls(), 4);
+    a.keys("q");
+    a.wait_for("previous");
+    a.keys("q");
+    a.wait_for("api-0 1/1 Running");
+    a.keys("q");
+    a.wait_for("metrics pods");
+    a.keys("q");
+    a.settle();
+    assert_eq!(calls(), 4);
+    let (ok, text) = muster(&s.dir, &["kube", "run", "oc", "demo", "apps", "events"]);
+    assert!(!ok && text.contains("exceeds"), "{text}");
+    let (ok, text) = muster(
+        &s.dir,
+        &["kube", "run", "oc", "demo", "apps", "deployments"],
+    );
+    assert!(!ok && !text.contains("private-error"));
+}
