@@ -8,21 +8,21 @@ and reconnect from another device.
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.6.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.6.0/muster_0.6.0-1_amd64.deb) to Downloads, then verify and install it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.9.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster_0.9.0-1_amd64.deb) to Downloads, then verify and install it.
 
 ```sh
 cd "$HOME/Downloads" &&
-echo '58e0677278b338985d5e93a8747be8a60da2c2a06d46bc03cffd1dbc2d3074bb  muster_0.6.0-1_amd64.deb' | sha256sum -c - &&
-sudo apt install ./muster_0.6.0-1_amd64.deb
+echo 'b16d62cea2a8aabe4b7fa4702f2d619716726c2ce19b22b788e178632cba1f0a  muster_0.9.0-1_amd64.deb' | sha256sum -c - &&
+sudo apt install ./muster_0.9.0-1_amd64.deb
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.6.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.9.0 muster
 ```
 
-[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.6.0)
+[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.9.0)
 
 ## Quick start
 
@@ -43,9 +43,9 @@ right or **-** to split below. Use the same prefix for each shortcut.
 
 ## Project tools
 
-**v0.9 source build** · [SSH fleet](GUIDE.md#ssh-inventory) · [Kubernetes and OpenShift picker](GUIDE.md#cluster-checks) · [Monitoring](GUIDE.md#monitoring) · [Logs and local port forwarding](GUIDE.md#foreground-jobs)
+**New in v0.9.0** · [SSH fleet](GUIDE.md#ssh-inventory) · [Kubernetes and OpenShift picker](GUIDE.md#cluster-checks) · [Monitoring](GUIDE.md#monitoring) · [Logs and local port forwarding](GUIDE.md#foreground-jobs)
 
-Run `cargo install --locked --path crates/cli` from this checkout for these features. The packaged release above is v0.6.0.
+Existing sessions keep their original servers. To try the upgrade, run `/usr/bin/muster -s release-090` outside Muster.
 
 - **[Workspaces](GUIDE.md#project-workspaces)** — Save a split layout with `muster template new api`, preview it with `muster template show api`, then run `muster open api`.
 - **[Agents and alerts](GUIDE.md#agent-status)** — Run `muster setup codex` or `muster setup claude` for status hooks. Enable desktop alerts or signal command completion with `muster done`. Verify permission requests in the agent.

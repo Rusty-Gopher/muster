@@ -6,7 +6,7 @@
 
 Run `muster -s NAME` for a separate session and `muster ls` to list tabs and workspaces.
 Existing sessions keep their original server after an upgrade. To try the new
-version from outside Muster, run `/usr/bin/muster -s release-060` after installing the package.
+version from outside Muster, run `/usr/bin/muster -s release-090` after installing the package.
 
 Open a terminal, type `muster`, and press **Enter**.
 Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
@@ -42,7 +42,7 @@ From a terminal outside Muster, change to your project directory and run
 ```sh
 muster template new backend
 muster template show backend
-muster -s preview-060 open backend
+muster -s preview-090 open backend
 ```
 
 The first command creates `~/.config/muster/workspaces/backend.toml` once.
@@ -217,7 +217,7 @@ You take over the session from your desktop. Detach to keep it running.
 
 ![Demo fleet showing a fictional SSH route, machine identity and a split workspace](assets/fleet.gif)
 
-The development build adds an optional [example inventory](examples/inventory.example.yaml).
+Start with the [example inventory](examples/inventory.example.yaml).
 Keep your own file at `~/.config/muster/inventory.yaml` or under
 `$XDG_CONFIG_HOME/muster`. Use mode 0600. The file must belong to you and
 must not be writable by your group or others. Keep credentials in OpenSSH.
