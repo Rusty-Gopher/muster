@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-23" "muster 0.8.0" "User Commands"
+.TH MUSTER 1 "2026-12-24" "muster 0.9.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -31,6 +31,7 @@ Choose a context and namespace, then request snapshots on demand.
 .TP
 .B kube run [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl] CONTEXT NAMESPACE ACTION
 Run a supported external client query. Context and namespace remain unchanged.
+Use follow POD or forward POD LOCAL:REMOTE for foreground jobs. Ctrl+C stops the job. Detaching leaves it running. Only the local client can forward to 127.0.0.1.
 .TP
 .B kube plan [oc|kubectl] CONTEXT NAMESPACE ACTION
 Print an external client command for review.

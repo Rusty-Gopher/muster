@@ -303,15 +303,31 @@ muster kube plan kubectl demo default forward api-0 8080:80
 Available actions include `namespaces`, `nodes`, `pods`, `deployments`, `events`,
 `describe POD`, `logs POD`, `previous POD`, `follow POD`, `health`, `metrics`,
 `metrics pods` and `forward POD LOCAL:REMOTE`. Logs accept a container name.
-The forwarding preview binds to loopback on the machine running the client.
+
+### Foreground jobs
+
+```sh
+muster kube run kubectl demo apps follow api-0 app
+muster kube run kubectl demo apps forward api-0 18080:80
+```
+
+**Ctrl+C stops the foreground job. Detaching keeps the pane and job alive.**
+Run a forward in its own local pane. The external client binds only to
+`127.0.0.1` on your workstation. Other local processes can reach that port.
+Forwarding requires an interactive terminal and rejects `--via`. The client
+replaces this CLI process, with no background manager or automatic restart.
+Outside Muster its output is suppressed, so the launch notice alone does
+not confirm a successful bind. Log following accepts lines up to 64 KiB.
+
+### Monitoring
 
 Pipe standard single-namespace tables without headers into the local monitor.
 The cluster argument selects inventory labels. Check that the input comes
 from that cluster. A match uses the first DNS label of each node.
 
 ```sh
-kubectl --context=demo get nodes --no-headers | muster monitor demo-lab nodes
-oc --context=demo adm top nodes --no-headers | muster monitor demo-lab metrics
+muster kube run kubectl demo default health | muster monitor demo-lab nodes
+muster kube run oc demo default metrics --no-headers | muster monitor demo-lab metrics
 kubectl --context=demo -n default get pods -w --no-headers | muster monitor demo-lab pods --alert
 ```
 

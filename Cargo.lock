@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "muster"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "muster-client",
  "muster-proto",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "muster-client"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "muster-proto",
  "rustix",
@@ -217,11 +217,11 @@ dependencies = [
 
 [[package]]
 name = "muster-proto"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "muster-server"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "close_fds",
  "muster-proto",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "muster-term"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "alacritty_terminal",
  "muster-proto",

@@ -1,7 +1,8 @@
 //! Interactive, explicitly requested reads. Nothing in the server calls this module.
 use crate::kube::plan;
 use muster_client::view::table;
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -119,6 +120,73 @@ impl Target<'_> {
         Ok(clean(&data))
     }
 
+    fn forward(&self, args: &[&str]) -> Result<String, String> {
+        let cmd = self.command(args)?;
+        let [context, ns, "forward", pod, ports] = args else {
+            return Err("expected forward POD LOCAL:REMOTE".into());
+        };
+        if !rustix::termios::isatty(std::io::stdin()) || !rustix::termios::isatty(std::io::stdout())
+        {
+            return Err("forwarding needs a foreground terminal".into());
+        }
+        let (local, remote) = ports.split_once(':').ok_or("missing port")?;
+        eprintln!(
+            "Requesting 127.0.0.1:{local} → {context}/{ns}/{pod}:{remote}. Ctrl+C stops it. Detaching leaves it running."
+        );
+        // Replace this CLI process. No daemon, proxy, shell or supervisor survives it.
+        let mut job = Command::new(&cmd[0]);
+        job.args(&cmd[1..]).stdin(Stdio::null());
+        if std::env::var("MUSTER").as_deref() != Ok("1") {
+            // Outside the multiplexer there is no terminal parser to contain client output.
+            job.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+        Err(format!("cannot start forwarding: {}", job.exec()))
+    }
+
+    fn follow(&self, args: &[&str]) -> Result<String, String> {
+        let cmd = self.command(args)?;
+        let mut child = Command::new(&cmd[0])
+            .args(&cmd[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let result = (|| -> Result<(), String> {
+            let mut reader =
+                std::io::BufReader::new(child.stdout.take().ok_or("missing log output")?);
+            let mut line = Vec::new();
+            let mut out = std::io::stdout().lock();
+            loop {
+                line.clear();
+                let n = reader
+                    .by_ref()
+                    .take(65537)
+                    .read_until(b'\n', &mut line)
+                    .map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                if n > 65536 {
+                    return Err("log line exceeds 64 KiB".into());
+                }
+                out.write_all(clean(&line).as_bytes())
+                    .and_then(|_| out.flush())
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        result?;
+        if !status.success() {
+            return Err(format!("log follow ended ({status})"));
+        }
+        Ok(String::new())
+    }
+
     fn pick(&self) -> Result<String, String> {
         if !rustix::termios::isatty(std::io::stdin()) || !rustix::termios::isatty(std::io::stdout())
         {
@@ -206,7 +274,8 @@ pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
     };
     match (mode, args) {
         ("pick", []) => target.pick(),
-        ("run", [_, _, "forward" | "follow", ..]) => Err("streaming is not a snapshot".into()),
+        ("run", [_, _, "forward", ..]) => target.forward(args),
+        ("run", [_, _, "follow", ..]) => target.follow(args),
         ("run", _) => target.read(args),
         _ => Err("expected kube pick [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl]".into()),
     }

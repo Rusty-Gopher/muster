@@ -43,7 +43,9 @@ right or **-** to split below. Use the same prefix for each shortcut.
 
 ## Project tools
 
-The development build adds [SSH inventory and fleet layouts](GUIDE.md#ssh-inventory) and [cluster checks](GUIDE.md#cluster-checks). The package above is v0.6.0.
+**v0.9 source build** · [SSH fleet](GUIDE.md#ssh-inventory) · [Kubernetes and OpenShift picker](GUIDE.md#cluster-checks) · [Monitoring](GUIDE.md#monitoring) · [Logs and local port forwarding](GUIDE.md#foreground-jobs)
+
+Run `cargo install --locked --path crates/cli` from this checkout for these features. The packaged release above is v0.6.0.
 
 - **[Workspaces](GUIDE.md#project-workspaces)** — Save a split layout with `muster template new api`, preview it with `muster template show api`, then run `muster open api`.
 - **[Agents and alerts](GUIDE.md#agent-status)** — Run `muster setup codex` or `muster setup claude` for status hooks. Enable desktop alerts or signal command completion with `muster done`. Verify permission requests in the agent.

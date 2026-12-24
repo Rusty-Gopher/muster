@@ -2504,6 +2504,8 @@ fn demo_client(d: &std::path::Path) {
 echo "$*" >> "$HOME/queries"
 case "$*" in
  *get-contexts*) echo demo ;;
+ *port-forward*) echo "$$" > "$HOME/forward-pid"; echo test-forward-started; exec /bin/sleep 120 ;;
+ *--follow*) printf 'log line\033]52;c;evil\007\n' ;;
  *"get namespaces"*) printf 'NAME STATUS\napps Active\n' ;;
  *"get pods"*) printf 'NAME READY STATUS\napi-0 1/1 Running\n' ;;
  *"describe pod"*) printf 'Inspecting api-0\033]52;c;evil\007\n' ;;
@@ -2573,4 +2575,44 @@ fn kube_explicit_reads_only() {
         &["kube", "run", "oc", "demo", "apps", "deployments"],
     );
     assert!(!ok && !text.contains("private-error"));
+}
+
+#[test]
+fn kube_forward_is_local_foreground_and_interruptible() {
+    let s = server("cluster-forward");
+    demo_client(&s.dir);
+    let mut a = attach(&s, hello(120, 30));
+    a.wait_for("$");
+    let args = ["oc", "demo", "apps", "forward", "web", "18080:80"];
+    for mode in ["plan", "run"] {
+        let (ok, _) = muster(&s.dir, &[&["kube", mode][..], &args].concat());
+        assert_eq!(ok, mode == "plan");
+    }
+    assert!(
+        !muster(
+            &s.dir,
+            &[&["kube", "run", "--via", "demo/host"][..], &args].concat()
+        )
+        .0
+    );
+    assert!(!s.dir.join("queries").exists());
+    let exe = env!("CARGO_BIN_EXE_muster");
+    a.keys(&format!("'{exe}' kube run {}\r", args.join(" ")));
+    a.wait_for("test-forward-started");
+    assert_eq!(
+        wait_file(&s.dir.join("queries")).trim(),
+        "--context=demo --namespace=apps port-forward --address=127.0.0.1 web 18080:80"
+    );
+    let pid = wait_file(&s.dir.join("forward-pid"));
+    let process = PathBuf::from(format!("/proc/{}", pid.trim()));
+    assert!(process.exists());
+    a.keys("\x03");
+    a.settle();
+    assert_eq!(a.value("echo stopped"), "stopped");
+    assert!(!process.exists());
+    let (ok, out) = muster(
+        &s.dir,
+        &["kube", "run", "oc", "demo", "apps", "follow", "web"],
+    );
+    assert!(ok && out.contains("log line") && !out.contains(['\x1b', '\x07']));
 }

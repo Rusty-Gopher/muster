@@ -1,5 +1,5 @@
 //! Offline command planning. External clients own authentication and context.
-const USAGE: &str = "kube [oc|kubectl] CONTEXT NAMESPACE nodes|namespaces|pods|deployments|events|health|metrics|describe POD|logs POD [CONTAINER]|previous POD [CONTAINER]|forward POD LOCAL:REMOTE";
+const USAGE: &str = "kube [oc|kubectl] CONTEXT NAMESPACE nodes|namespaces|pods|deployments|events|health|metrics|describe POD|logs POD [CONTAINER]|previous POD [CONTAINER]|follow POD [CONTAINER]|forward POD LOCAL:REMOTE";
 
 fn token(s: &str, extra: &str) -> bool {
     !s.is_empty()
@@ -28,6 +28,13 @@ pub fn plan(args: &[&str]) -> Result<Vec<String>, String> {
     if !matches!(action, ["forward", ..] | ["follow", ..]) {
         argv.push("--request-timeout=12s".into());
     }
+    let (action, plain) = match action {
+        [
+            a @ ("nodes" | "pods" | "deployments" | "metrics"),
+            "--no-headers",
+        ] => (std::slice::from_ref(a), true),
+        _ => (action, false),
+    };
     let cmd = match action {
         [kind @ ("nodes" | "namespaces" | "pods" | "deployments" | "events")] => {
             vec!["get", *kind, "-o", "wide"]
@@ -68,6 +75,9 @@ pub fn plan(args: &[&str]) -> Result<Vec<String>, String> {
         _ => return Err(USAGE.into()),
     };
     argv.extend(cmd.into_iter().map(String::from));
+    if plain {
+        argv.push("--no-headers".into())
+    }
     Ok(argv)
 }
 
