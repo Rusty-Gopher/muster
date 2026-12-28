@@ -6,8 +6,8 @@ Linux terminal multiplexer for shells, SSH fleets, coding agents, and Kubernetes
 
 ## Install
 
-- **Ubuntu 24.04+ / Debian 13+ · amd64** — [Download v0.9.0](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster_0.9.0-1_amd64.deb) · [Verify and install](GUIDE.md#install)
-- **Linux** — [Portable archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster-v0.9.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/SHA256SUMS) · [Rust build](GUIDE.md#install)
+- **Ubuntu 24.04+ / Debian 13+ · amd64** — [Download v0.10.0](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster_0.10.0-1_amd64.deb) · [Verify and install](GUIDE.md#install)
+- **Linux** — [Portable archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster-v0.10.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/SHA256SUMS) · [Rust build](GUIDE.md#install)
 - **Start or reconnect** — `muster` · **New session** — `muster -s lab` · **Diagnostics** — `muster doctor`
 - **New session with default settings** — `XDG_CONFIG_HOME="$(mktemp -d)" muster -s fresh-$(date +%s)`
 

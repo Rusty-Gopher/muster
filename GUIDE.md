@@ -4,21 +4,21 @@
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.9.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster_0.9.0-1_amd64.deb) to Downloads, then verify and install it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.10.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster_0.10.0-1_amd64.deb) to Downloads, then verify and install it.
 
 ```sh
 cd "$HOME/Downloads" &&
-echo 'b16d62cea2a8aabe4b7fa4702f2d619716726c2ce19b22b788e178632cba1f0a  muster_0.9.0-1_amd64.deb' | sha256sum -c - &&
-sudo apt install ./muster_0.9.0-1_amd64.deb
+echo '0576750d717ce60988d3cb0952a2785a4f877953f8975ac3f0e539013af1e1ed  muster_0.10.0-1_amd64.deb' | sha256sum -c - &&
+sudo apt install ./muster_0.10.0-1_amd64.deb
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.9.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.10.0 muster
 ```
 
-[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.9.0)
+[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.10.0)
 
 ## Start Muster
 
