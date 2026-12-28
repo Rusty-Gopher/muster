@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-28" "muster 0.10.0" "User Commands"
+.TH MUSTER 1 "2026-12-28" "muster 0.11.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -20,17 +20,22 @@ can.
 .B inventory init|validate|list|show
 Manage the private inventory in ~/.config/muster/inventory.yaml.
 .TP
-.B fleet health CLUSTER[/HOST]
-Test SSH access.
+.B fleet health CLUSTER[/HOST] [--jobs N]
+Test SSH access on up to N hosts at once, from 1 to 32. The default is 8.
+Exits non-zero if any host fails.
 .TP
 .B fleet keys CLUSTER[/HOST] [--check]
 Review keys through the inventory route. Use --check to display fingerprints without updating trust. Verify each replacement fingerprint independently.
 .TP
-.B runbook list [FILTER]|show NAME|run NAME
+.B runbook list [FILTER]|pick [FILTER]|show NAME|run NAME
 Search, preview or explicitly run local commands from ~/.config/muster/runbooks.yaml.
 .TP
 .B kube run oc|kubectl CONTEXT NS diagnose
 Show a read-only cluster and namespace troubleshooting report.
+.TP
+.B incident [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl] CONTEXT NAMESPACE [CLUSTER/HOST ...]
+Preview, confirm, then open a workspace with node health, warning events and
+the named SSH hosts. Each check runs once.
 .TP
 .B fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
 Open matching machines in a workspace using OpenSSH.
@@ -60,6 +65,12 @@ Attach to a running server; fail if there is none.
 .TP
 .B ls
 List workspaces, tabs and their states.
+.TP
+.B sessions [list]
+Pick a running or saved session, or create one. With list, print them.
+.TP
+.B sessions new NAME [--fresh]
+Create and open a session. With \-\-fresh it has default settings of its own.
 .TP
 .BI open " name"
 Open
@@ -165,7 +176,8 @@ Workspace files for
 .BR "muster open" .
 .TP
 .I ~/.local/state/muster/
-The saved layout of each session.
+The saved layout of each session. A layout that cannot be read back is kept
+as NAME.layout.toml.saved-NUMBER.
 .TP
 .I $XDG_RUNTIME_DIR/muster/
 Socket, lock and log of each session. The log never holds pane content or

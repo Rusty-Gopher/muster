@@ -26,17 +26,27 @@ From a terminal outside Muster, run `muster` for the default session or
 `muster -s lab` for a named session. An unused name starts a new session.
 Reuse the name to reconnect. Press **Ctrl+B**, then **q** to detach.
 Run `muster -s lab ls` to list that session’s workspaces and tabs.
+Existing sessions keep their original server after an upgrade.
 
-Named sessions share your settings. To start with default settings, use a
-temporary configuration directory and a new session name.
+### Choose or create a session
+
+Run these from a terminal outside Muster.
 
 ```sh
-XDG_CONFIG_HOME="$(mktemp -d)" muster -s fresh-$(date +%s%N)
+muster sessions                      # Pick a session, or create one
+muster sessions list                 # Print the list
+muster sessions new lab              # Create and open a session
+muster sessions new clean --fresh    # The same, with default settings
 ```
 
-This changes the configuration directory for programs launched in that
-session too. It leaves your usual files in place. Existing sessions keep
-their original server after an upgrade.
+The picker shows running sessions and saved layouts that are not running.
+Use the arrow keys, `/` to filter, **Enter** to choose and `q` to leave. A saved
+session shows its layout and asks before it starts. Looking at the list
+starts nothing. Sessions cannot be renamed.
+
+Sessions normally share your settings. With `--fresh` a session has settings of
+its own, for Muster only. Programs inside it still see your usual files. Its
+settings go away when you stop the session with `muster kill-server`.
 
 Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
 Use the arrow keys to scroll help, press `/` to filter by key or action,
@@ -233,6 +243,10 @@ a conversation in the agent's picker. Append a session UUID to request
 a specific conversation. The agent checks availability. Muster never
 stores transcripts or replays shell commands. SSH reconnection stays manual.
 
+If a saved layout cannot be read back, Muster starts without it and keeps the
+file as `NAME.layout.toml.saved-NUMBER` in `~/.local/state/muster`. Your old layout
+is never overwritten.
+
 ## Security
 
 No telemetry or network listener. Muster redraws terminal output and gives
@@ -311,12 +325,11 @@ muster fleet keys demo-lab
 
 Health runs the remote command `true` using system OpenSSH in batch mode
 with strict host checking. Times include authentication and command startup.
-Checks run sequentially with an eight-second timeout per host. For periodic
+Each host has eight seconds to answer and eight hosts are checked at once. Use
+`--jobs N` for 1 to 32. Results appear as they arrive and the command fails if
+any host does. Ctrl+C stops every check. Host keys are always reviewed one at a time. For periodic
 checks, run `watch -n 60 muster fleet health demo-lab` and stop with Ctrl+C.
 OpenSSH still reads your configuration, including jump host settings.
-
-Jump-host review and `--check` are available in the source build on `main`.
-The v0.10.0 packages only support direct IP review.
 
 After an inventory SSH failure (exit 255) using system OpenSSH,
 type `review` to check for changed keys. Other failures can produce the same
@@ -379,14 +392,18 @@ local/disk: /usr/bin/df -h
 ```
 
 ```sh
+muster runbook pick
 muster runbook list health
 muster runbook show demo-lab/health
 muster runbook run demo-lab/health
 ```
 
+In the picker, press `/` to search and **Enter** to preview. Nothing runs until you
+type the full name. If the file changed since the preview, nothing runs.
+
 Search matches names and command text. Each name has a scope and a label.
-A matching production inventory cluster adds a warning. The scope is a label,
-so check the actual target in the command. Type the full name to run the
+A matching production inventory cluster adds a warning, and so does a scope that
+is not in your inventory. The scope is a label, so check the actual target in the command. Type the full name to run the
 previewed program locally with your permissions. Leave credentials out of
 commands. Only use trusted files and programs.
 
@@ -446,10 +463,35 @@ muster kube run kubectl demo apps rollout api
 The report shows nodes, pods needing attention (including restarts),
 deployment replica counts, warning events, pending CSRs and, with `oc`,
 cluster operators. Pods, deployments and events use the selected namespace.
-Each section shows up to 50 matching rows. An unavailable query marks the
+Each section shows up to 50 matching rows, failures first, and says how many
+were left out. Preview the exact queries with
+`muster kube plan oc demo apps diagnose`. An unavailable query marks the
 report incomplete and the CLI exits unsuccessfully. Inspect each section
 even when every query succeeds. For individual checks use `warnings`,
 `csrs`, `operators` (oc only) or `rollout NAME` for one deployment snapshot.
+
+### Incident workspace
+
+Open the first checks and the SSH hosts you need together. Run this from a
+terminal outside Muster.
+
+```sh
+muster -s lab incident oc demo apps demo-lab/master-0 demo-lab/worker-0
+muster -s lab
+```
+
+The preview shows the context, namespace, route, exact commands, SSH
+destinations and any production marks. Nothing starts until you answer `y`. If
+the inventory changes while you read, nothing starts and you preview again.
+
+The workspace shows node health for the whole cluster and warning events for
+the namespace. Each is read once, and a normal shell follows below it. The hosts
+you named, up to 16, open in a second tab. Use `muster kube pick` for pod logs.
+Add `--via CLUSTER/HOST` to run the client on an inventory host and
+`--kubeconfig` with a full path to choose a file.
+
+A context name does not prove which cluster it reaches, so check it first.
+After a restart the checks come back as plain shells and SSH stays disconnected.
 
 ### Foreground jobs
 

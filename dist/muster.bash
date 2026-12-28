@@ -12,6 +12,8 @@ _muster() {
             ;;
         setup|resume) COMPREPLY=($(compgen -W "claude codex" -- "$cur")) ;;
         inventory) COMPREPLY=($(compgen -W "init validate list show" -- "$cur")) ;;
+        sessions) COMPREPLY=($(compgen -W "list new" -- "$cur")) ;;
+        runbook) COMPREPLY=($(compgen -W "list pick show run" -- "$cur")) ;;
         fleet) COMPREPLY=($(compgen -W "list open health keys" -- "$cur")) ;;
         kube) COMPREPLY=($(compgen -W "plan pick run" -- "$cur")) ;;
         --layout) COMPREPLY=($(compgen -W "tabs grid horizontal vertical" -- "$cur")) ;;
@@ -19,7 +21,7 @@ _muster() {
         worktree) COMPREPLY=($(compgen -W "list pick open new" -- "$cur")) ;;
         review) COMPREPLY=($(compgen -W "--staged --view" -- "$cur")) ;;
         -s|--session) ;;
-        *) COMPREPLY=($(compgen -W "attach ls doctor inventory fleet ssh kube runbook monitor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "attach ls sessions incident doctor inventory fleet ssh kube runbook monitor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
     esac
 }
 complete -F _muster muster
