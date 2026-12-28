@@ -3401,3 +3401,46 @@ fn ns_36_health_is_parallel_bounded_and_stops_with_ctrl_c() {
     }
     assert!(accepted().is_empty());
 }
+
+#[test]
+fn ns_37_the_runbook_picker_shows_first_and_runs_once() {
+    let s = server("ns37");
+    let path = s.dir.join("muster/runbooks.yaml");
+    let book = "lab/check: /usr/bin/tee -a marker\nlab/other: /usr/bin/false\n";
+    // Shell syntax is refused when the file is read, before anything is shown.
+    std::fs::write(&path, "lab/check: /usr/bin/id;id $HOME\n").unwrap();
+    assert!(!muster(&s.dir, &["runbook", "list"]).0);
+    std::fs::write(&path, book).unwrap();
+    let marker = s.dir.join("marker");
+    assert!(!muster(&s.dir, &["runbook", "pick"]).0);
+    let mut a = attach(&s, hello(110, 24));
+    a.wait_for("$");
+    let pick = format!("clear; '{}' runbook pick\r", env!("CARGO_BIN_EXE_muster"));
+    a.keys(&pick);
+    a.wait_for("Runbooks  1/2");
+    a.keys("q");
+    a.settle();
+    let mut choose = |answer: &str, edit: Option<&str>, expect: &str| {
+        a.keys(&pick);
+        a.wait_for("Runbooks  1/2");
+        a.keys("/che\r\r");
+        a.wait_for("Type lab/check to execute");
+        assert!(a.text().contains("UNKNOWN target"), "{}", a.text());
+        if let Some(text) = edit {
+            std::fs::write(&path, text).unwrap();
+        }
+        a.keys(answer);
+        a.wait_for(expect);
+        a.settle();
+        std::fs::write(&path, book).unwrap();
+    };
+    choose("lab/chec\r", None, "cancelled");
+    choose(
+        "lab/check\r",
+        Some("lab/check: /usr/bin/id\n"),
+        "runbooks.yaml changed",
+    );
+    assert!(!marker.exists());
+    choose("lab/check\rone line\r\x04", None, "one line");
+    assert_eq!(wait_file(&marker), "one line\n");
+}

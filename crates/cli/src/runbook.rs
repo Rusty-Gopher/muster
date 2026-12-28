@@ -37,12 +37,16 @@ fn parse(text: &str) -> Result<BTreeMap<&str, Entry<'_>>, String> {
     Ok(entries)
 }
 
-pub fn run(args: &[&str]) -> Result<String, String> {
+fn read() -> Result<String, String> {
     let path = inventory::path()?.with_file_name("runbooks.yaml");
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
         return Err("use a regular runbooks.yaml file".into());
     }
-    let text = read_own(&path, rustix::process::getuid().as_raw())?;
+    read_own(&path, rustix::process::getuid().as_raw())
+}
+
+pub fn run(args: &[&str]) -> Result<String, String> {
+    let text = read()?;
     let entries = parse(&text)?;
     match args {
         ["list", rest @ ..] if rest.len() <= 1 => {
@@ -56,12 +60,29 @@ pub fn run(args: &[&str]) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
+        ["pick", rest @ ..] if rest.len() <= 1 => {
+            let query = rest.first().copied().unwrap_or("").to_ascii_lowercase();
+            let (names, rows): (Vec<_>, Vec<_>) = entries
+                .iter()
+                .map(|(k, v)| (*k, format!("{k:<24}  {}", v.command)))
+                .filter(|(_, row)| row.to_ascii_lowercase().contains(&query))
+                .unzip();
+            let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+            match muster_client::view::table(&rows, "Runbooks", true, false)? {
+                Some(i) => run(&["run", names[i]]),
+                None => Ok(String::new()),
+            }
+        }
         [mode @ ("show" | "run"), name] => {
             let entry = entries.get(name).ok_or("unknown runbook")?;
-            let prod = inventory::load()?.values().any(|m| {
-                m.cluster == entry.scope && matches!(m.environment.as_str(), "production" | "prod")
-            });
-            let warning = if prod {
+            let known = inventory::load()?;
+            let mut hosts = known
+                .values()
+                .filter(|m| m.cluster == entry.scope)
+                .peekable();
+            let warning = if hosts.peek().is_none() {
+                "UNKNOWN target, the name is only a label"
+            } else if hosts.any(|m| m.style.production) {
                 "PRODUCTION inventory"
             } else {
                 "Verify the target and environment"
@@ -82,6 +103,10 @@ pub fn run(args: &[&str]) -> Result<String, String> {
             if answer.trim() != *name {
                 return Err("cancelled".into());
             }
+            // Run what was shown, not what the file says by now.
+            if read().as_ref() != Ok(&text) {
+                return Err("runbooks.yaml changed, start again".into());
+            }
             let mut words = entry.command.split_ascii_whitespace();
             Err(
                 std::process::Command::new(words.next().ok_or("missing program")?)
@@ -90,7 +115,10 @@ pub fn run(args: &[&str]) -> Result<String, String> {
                     .to_string(),
             )
         }
-        _ => Err("expected runbook list [FILTER], show SCOPE/NAME or run SCOPE/NAME".into()),
+        _ => Err(
+            "expected runbook list [FILTER], pick [FILTER], show SCOPE/NAME or run SCOPE/NAME"
+                .into(),
+        ),
     }
 }
 

@@ -45,7 +45,7 @@ Usage:
   muster inventory init|validate|list|show NAME   manage local SSH inventory
   muster fleet health CLUSTER[/HOST] [--jobs N]    check SSH access, 8 hosts at a time
   muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
-  muster runbook list [FILTER]|show NAME|run NAME
+  muster runbook list [FILTER]|pick [FILTER]|show NAME|run NAME
   muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
   muster ssh CLUSTER/HOST    open an inventory workspace
   muster template new NAME     create a split workspace in the current project
