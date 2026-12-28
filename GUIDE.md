@@ -22,11 +22,22 @@ cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.10.
 
 ## Start Muster
 
-Run `muster -s NAME` for a separate session and `muster ls` to list tabs and workspaces.
-Existing sessions keep their original server after an upgrade. To try the new
-version from outside Muster, run `/usr/bin/muster -s release-090` after installing the package.
+From a terminal outside Muster, run `muster` for the default session or
+`muster -s lab` for a named session. An unused name starts a new session.
+Reuse the name to reconnect. Press **Ctrl+B**, then **q** to detach.
+Run `muster -s lab ls` to list that session’s workspaces and tabs.
 
-Open a terminal, type `muster`, and press **Enter**.
+Named sessions share your settings. To start with default settings, use a
+temporary configuration directory and a new session name.
+
+```sh
+XDG_CONFIG_HOME="$(mktemp -d)" muster -s fresh-$(date +%s%N)
+```
+
+This changes the configuration directory for programs launched in that
+session too. It leaves your usual files in place. Existing sessions keep
+their original server after an upgrade.
+
 Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
 Use the arrow keys to scroll help, press `/` to filter by key or action,
 and press `Esc` to close it. Use the same prefix before each shortcut below.

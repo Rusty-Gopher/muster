@@ -1,52 +1,45 @@
 # muster
 
-Linux terminal multiplexer for shells, SSH fleets, coding agents, and Kubernetes.
+A Linux terminal multiplexer for local shells, SSH hosts and Kubernetes. Detach and reconnect without stopping your work.
 
-![Muster v0.9 demo — split panes, agents, SSH fleets, cluster checks, logs, port forwarding and Git with fictional data](assets/tui-tour.gif)
+- **Workspaces** — Group tabs by project and split them into panes.
+- **SSH** — Open a fleet in a grid, duplicate a connection or review changed host keys.
+- **Kubernetes and OpenShift** — Find failing pods, inspect logs and check cluster health.
+- **Coding agents** — Jump to the agent waiting for your input.
+- **Runbooks** — Find, preview and confirm saved commands.
 
-## Install
+![Six-step tour showing split panes, agent status, SSH host selection, a fleet grid, a crashing pod and its previous logs](assets/tui-tour.gif)
 
-- **Ubuntu 24.04+ / Debian 13+ · amd64** — [Download v0.10.0](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster_0.10.0-1_amd64.deb) · [Verify and install](GUIDE.md#install)
-- **Linux** — [Portable archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster-v0.10.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/SHA256SUMS) · [Rust build](GUIDE.md#install)
-- **Start or reconnect** — `muster` · **New session** — `muster -s lab` · **Diagnostics** — `muster doctor`
-- **New session with default settings** — `XDG_CONFIG_HOME="$(mktemp -d)" muster -s fresh-$(date +%s)`
+## Quick start
 
-## SSH and cluster commands
+[Download v0.10.0 for Ubuntu 24.04+ or Debian 13+ (amd64)](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster_0.10.0-1_amd64.deb) · [Verify and install](GUIDE.md#install) · [Portable Linux archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster-v0.10.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/SHA256SUMS)
 
-- [Example inventory](examples/inventory.example.yaml) · Replace fictional hosts before connecting.
-- [Cluster checks](GUIDE.md#cluster-checks) · Replace `demo` and `apps` with your context and namespace.
+From a terminal outside Muster, run one of these commands.
 
-| Task | Command |
-| --- | --- |
-| [Create an inventory](GUIDE.md#ssh-inventory) | `muster inventory init` |
-| Validate or list hosts | `muster inventory validate` · `muster fleet list` |
-| Open one host | `muster ssh demo-lab/master-0` |
-| [Check SSH access](GUIDE.md#fleet-checks-and-key-recovery) | `muster fleet health demo-lab` |
-| Review changed keys | `muster fleet keys demo-lab/master-0` |
-| [Find saved commands](GUIDE.md#runbooks) | `muster runbook list health` |
-| Open a grid | `muster fleet open demo-lab --layout grid` |
-| Browse OpenShift or Kubernetes | `muster kube pick oc` · `muster kube pick kubectl` |
-| Preview a query offline | `muster kube plan oc demo apps pods` |
-| [Troubleshoot a namespace](GUIDE.md#diagnostics) | `muster kube run oc demo apps diagnose` |
-| Check pods | `muster kube run oc demo apps pods` |
-| [Monitor node health](GUIDE.md#monitoring) | `muster kube run oc demo apps health \| muster monitor demo-lab nodes` |
-| Check CPU and memory | `muster kube run oc demo apps metrics` |
-| [Follow logs](GUIDE.md#foreground-jobs) | `muster kube run oc demo apps follow api-0` |
-| Forward a local port | `muster kube run oc demo apps forward api-0 8080:80` |
+```sh
+muster           # Start or reconnect to the default session
+muster -s lab    # Start a separate session or reconnect to lab
+```
 
-- **Ctrl+C** stops a foreground job. Detaching leaves it running.
+**Want a new session?** Pick an unused name. Press **Ctrl+B**, then **q** to detach. Run the same command to return.
 
 ## Shortcuts
 
-| Press Ctrl+B, then | Action |
-| --- | --- |
-| `?` · `g` | Search shortcuts · [Find panes, output, agents, or commands](GUIDE.md#search-and-commands) |
-| `c` · `w` | New tab · Switch [workspaces](GUIDE.md#project-workspaces) |
-| `v` · `-` | Split right · Split below |
-| `f` · `z` · `i` | Float · Zoom · Inspect process |
-| `u` | Duplicate the focused SSH connection in a new tab |
-| `s` · `o` | Pick an SSH host · Jump to a [waiting agent](GUIDE.md#agent-status) |
-| `t` · `b` · `R` | [Preview themes](GUIDE.md#appearance) · Toggle sidebar · Reload config |
-| `q` | Detach |
+Press **Ctrl+B**, release both keys, then press one key below.
 
-[Guide](GUIDE.md) · [Git and worktrees](GUIDE.md#git) · [Recovery](GUIDE.md#recovery) · [Remote access](GUIDE.md#connect-from-a-phone) · [Security](GUIDE.md#security)
+| Key | Action |
+| --- | --- |
+| `c` | Open a new tab |
+| `v` or `-` | Split right or below |
+| `s` | Choose an SSH host |
+| `u` | Open a second SSH tab to the same host |
+| `o` | Jump to a waiting agent |
+| `?` | Search all shortcuts |
+
+## Try it
+
+- **[SSH inventory](GUIDE.md#ssh-inventory)** — Run `muster inventory init`, replace the example hosts, then press **Ctrl+B**, then **R** to reload.
+- **[Cluster diagnostics](GUIDE.md#diagnostics)** — Run `muster kube pick kubectl` or `muster kube pick oc`. Choose a context, a namespace and **diagnose**.
+- **[Runbooks](GUIDE.md#runbooks)** — Save commands in `runbooks.yaml`, then search with `muster runbook list`.
+
+[Full guide](GUIDE.md) · [Fresh settings](GUIDE.md#start-muster) · [SSH key recovery](GUIDE.md#fleet-checks-and-key-recovery) · [Agent setup](GUIDE.md#agent-status) · [Security](GUIDE.md#security)
