@@ -366,8 +366,9 @@ It needs no shell or helper.
 If the gateway fails, Muster never retries directly or replaces gateway keys.
 
 **Verify the new fingerprint through a trusted channel**, such as the machine
-console. A scan alone cannot establish identity. Enter the complete SHA256
-fingerprint from that channel, or press Enter to leave trust unchanged.
+console. A scan alone cannot establish identity. Compare the full fingerprint and
+type `verified` if it matches. You can also paste the complete SHA256 fingerprint
+from that channel for Muster to compare. Press Enter to leave trust unchanged.
 Approval replaces **all listed keys for that address and port** with the
 verified Ed25519 key. Muster saves a private `known_hosts.muster-*.bak` next
 to `~/.ssh/known_hosts` before replacing the file. The SSH failure prompt

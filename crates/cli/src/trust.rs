@@ -556,16 +556,21 @@ fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
         return Ok(false);
     }
     println!("Approval replaces all listed keys for {host}.");
-    if prompt(
-        "Enter the full SHA256 fingerprint from a trusted independent source to replace this key, or Enter to skip:",
-    )? != next
-    {
+    println!("Compare the full new fingerprint with a trusted source, such as the server console.");
+    let answer = prompt(
+        "Type verified if it matches, paste the trusted SHA256 fingerprint, or press Enter to skip:",
+    )?;
+    if !approved(&answer, &next) {
         return Err("key unchanged".into());
     }
     let updated = rotate(&original, &rows, &blob)?;
     let backup = save(&path, &original, &updated)?;
     println!("Updated {host}. Backup {}", backup.display());
     Ok(true)
+}
+
+fn approved(answer: &str, fingerprint: &str) -> bool {
+    answer == "verified" || (answer.starts_with("SHA256:") && answer == fingerprint)
 }
 
 // Preserve the first (possibly hashed) host label and all unrelated bytes.
@@ -649,6 +654,16 @@ fn save(path: &Path, original: &str, updated: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_key_approval() {
+        let next = "SHA256:example";
+        assert!(approved("verified", next));
+        assert!(approved(next, next));
+        for answer in ["", "yes", "review", "SHA256:exam", "SHA256:wrong"] {
+            assert!(!approved(answer, next));
+        }
+    }
+
     #[test]
     fn exact_rotation_only() {
         let text = "# comment\n|1|hash ssh-ed25519 old\nother unchanged\nhost ssh-rsa another\n";
