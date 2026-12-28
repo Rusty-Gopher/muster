@@ -74,6 +74,15 @@ impl Drop for Soften {
     }
 }
 
+/// Every word of the filter appears in the row.
+fn holds(row: &str, filter: &str) -> bool {
+    let row = row.to_lowercase();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| row.contains(word))
+}
+
 /// The title and rows are display data. Selection only returns an index.
 pub fn table(
     rows: &[&str],
@@ -98,8 +107,18 @@ pub fn table(
     let mut out = std::io::stdout().lock();
     ENTERED.store(true, Ordering::SeqCst);
     out.write_all(ENTER).map_err(|e| e.to_string())?;
+    let all = rows;
     let (mut sel, mut left) = (0usize, 0usize);
+    let (mut filter, mut typing) = (String::new(), false);
     loop {
+        let index: Vec<usize> = (0..all.len()).filter(|&i| holds(all[i], &filter)).collect();
+        let none = ["No matches"];
+        let rows: Vec<&str> = if index.is_empty() {
+            none.to_vec()
+        } else {
+            index.iter().map(|&i| all[i]).collect()
+        };
+        sel = sel.min(rows.len() - 1);
         let (w, h) = size().ok_or("cannot read size")?;
         if w < 12 || h < 3 {
             return Err("Need at least 12 columns and 3 rows".into());
@@ -115,7 +134,13 @@ pub fn table(
         } else if review {
             "q quit  n/N hunk  j/k line  h/l pan  Space/b page"
         } else {
-            "Enter open  q cancel  j/k select  h/l pan"
+            "Enter open  / filter  q cancel  j/k select  h/l pan"
+        };
+        let typed = format!("/{}", safe(&filter));
+        let help = if typing || !filter.is_empty() {
+            typed.as_str()
+        } else {
+            help
         };
         let mut frame = format!(
             "\x1b[?25l\x1b[H\x1b[2J\x1b[1m{title}  {}/{}\x1b[0m",
@@ -140,14 +165,40 @@ pub fn table(
                 i - start + 2
             ));
         }
-        frame.push_str(&format!("\x1b[{h};1H{}", &help[..width.min(help.len())]));
+        frame.push_str(&format!(
+            "\x1b[{h};1H{}",
+            help.chars().take(width).collect::<String>()
+        ));
         out.write_all(frame.as_bytes())
             .and_then(|_| out.flush())
             .map_err(|e| e.to_string())?;
         let old = sel;
+        if typing {
+            match byte()? {
+                b'\r' => typing = false,
+                27 | 3 => {
+                    while wait_readable(Duration::from_millis(40)) {
+                        byte()?;
+                    }
+                    (typing, filter) = (false, String::new());
+                }
+                8 | 127 => {
+                    filter.pop();
+                }
+                b if (32..127).contains(&b) && filter.len() < 64 => filter.push(b as char),
+                _ => {}
+            }
+            sel = 0;
+            continue;
+        }
         match key()? {
+            b'/' if select => typing = true,
             b'q' | 3 | 27 => return Ok(None),
-            b'\r' if select => return Ok(Some(sel)),
+            b'\r' if select => {
+                if let Some(&i) = index.get(sel) {
+                    return Ok(Some(i));
+                }
+            }
             b'j' => sel += 1,
             b'k' => sel = sel.saturating_sub(1),
             b'g' => sel = 0,

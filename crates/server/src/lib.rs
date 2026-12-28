@@ -139,6 +139,7 @@ impl Shared {
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(p) = self.layout.as_ref().filter(|_| finished) {
             let _ = fs::remove_file(p);
+            drop_own_settings();
         }
         std::process::exit(0)
     }
@@ -366,7 +367,8 @@ fn load_config(uid: u32) -> Result<Config, String> {
     Config::load(&p, uid)
 }
 
-fn layout_path(session: &str) -> Option<PathBuf> {
+/// Where a session keeps its layout and, when it was started fresh, its settings.
+pub fn state_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -377,7 +379,49 @@ fn layout_path(session: &str) -> Option<PathBuf> {
                     .join("state"),
             )
         })?;
-    Some(base.join("muster").join(format!("{session}.layout.toml")))
+    Some(base.join("muster"))
+}
+
+pub fn layout_path(session: &str) -> Option<PathBuf> {
+    Some(state_dir()?.join(format!("{session}.layout.toml")))
+}
+
+/// Present while a session has settings of its own (NS-34).
+fn fresh_mark(session: &str) -> Option<PathBuf> {
+    Some(state_dir()?.join(format!("{session}.fresh")))
+}
+
+pub fn is_fresh(session: &str) -> bool {
+    fresh_mark(session).is_some_and(|p| p.is_file())
+}
+
+/// A restored fresh session stays fresh. A mark without a layout is left over and is dropped.
+fn use_own_settings(session: &str, fresh: bool) -> Result<(), String> {
+    let (Some(mark), Some(layout)) = (fresh_mark(session), layout_path(session)) else {
+        return if fresh {
+            Err("no state directory".into())
+        } else {
+            Ok(())
+        };
+    };
+    if !fresh && !layout.exists() {
+        let _ = fs::remove_file(&mark);
+    }
+    if fresh {
+        write_private(&mark, "").map_err(|e| e.to_string())?;
+    }
+    if mark.is_file() {
+        let _ = config::OWN_SETTINGS.set(mark.with_extension("settings"));
+    }
+    Ok(())
+}
+
+fn drop_own_settings() {
+    if let Some(dir) = config::OWN_SETTINGS.get() {
+        let _ = fs::remove_file(dir.join("config.toml"));
+        let _ = fs::remove_dir(dir);
+        let _ = fs::remove_file(dir.with_extension("fresh"));
+    }
 }
 
 /// Read the same owner-checked layout as startup without creating a session.
@@ -602,7 +646,7 @@ fn read_workspace(uid: u32, name: &str) -> Result<(String, Vec<config::TabSpec>)
     Ok((title.unwrap_or_else(|| name.to_string()), tabs))
 }
 
-pub fn run(session: &str) -> Result<(), String> {
+pub fn run(session: &str, fresh: bool) -> Result<(), String> {
     if !valid_name(session) {
         return Err("not a session name".into());
     }
@@ -635,6 +679,7 @@ pub fn run(session: &str) -> Result<(), String> {
     if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
         return Err("a server is already running".into());
     }
+    use_own_settings(session, fresh)?;
     let _ = fs::remove_file(&sock);
     let listener = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;

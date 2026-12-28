@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 const MAX_SPEC_TABS: usize = 64;
+/// Set once in a server started with fresh settings; panes keep the usual environment.
+pub(crate) static OWN_SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 pub(crate) const MAX_OWN_FILE: u64 = 1 << 20;
 pub(crate) const MAX_SPACES: usize = 32;
 /// Panes in one session, and so in its saved layout.
@@ -600,6 +602,9 @@ impl Config {
     }
 
     pub fn path() -> Option<PathBuf> {
+        if let Some(dir) = OWN_SETTINGS.get() {
+            return Some(dir.join("config.toml"));
+        }
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())

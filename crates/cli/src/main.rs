@@ -9,6 +9,7 @@ mod monitor;
 mod project;
 mod recovery;
 mod runbook;
+mod sessions;
 mod setup;
 mod trust;
 
@@ -27,6 +28,8 @@ Usage:
   muster               attach, starting the server if needed
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
+  muster sessions [list]     pick a running or saved session, or start a new one
+  muster sessions new NAME [--fresh]   start a session, optionally with default settings
   muster done         report command completion from a Muster pane
   muster git          show branch and changed entry count
   muster review [--staged] [--view]   show local tracked changes
@@ -156,6 +159,11 @@ fn no_answer() -> String {
 }
 
 fn start_server(session: &str) -> Result<UnixStream, String> {
+    launch_server(session, false).map(|(stream, _)| stream)
+}
+
+/// The connection, and whether it leads to the server started here rather than to another one.
+fn launch_server(session: &str, fresh: bool) -> Result<(UnixStream, bool), String> {
     let path = sock(session)?;
     let log = path.with_extension("log");
     if let Some(dir) = path.parent() {
@@ -178,6 +186,7 @@ fn start_server(session: &str) -> Result<UnixStream, String> {
         .unwrap_or_else(|| "/proc/self/exe".into());
     let mut child = Command::new(exe)
         .args(["__server", session])
+        .args(fresh.then_some("--fresh"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(err)
@@ -186,7 +195,9 @@ fn start_server(session: &str) -> Result<UnixStream, String> {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if let Ok(s) = UnixStream::connect(&path) {
-            return Ok(s);
+            let ours = rustix::net::sockopt::socket_peercred(&s)
+                .is_ok_and(|c| c.pid.as_raw_nonzero().get() as u32 == child.id());
+            return Ok((s, ours));
         }
         if let Ok(Some(_)) = child.try_wait() {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
@@ -295,8 +306,8 @@ fn main() -> ExitCode {
             program.first().unwrap_or(&""),
             muster_server::pane_helper(None, program)
         )),
-        ["__server"] | ["__server", _] => {
-            match muster_server::run(args.get(1).copied().unwrap_or("default")) {
+        ["__server"] | ["__server", _] | ["__server", _, "--fresh"] => {
+            match muster_server::run(args.get(1).copied().unwrap_or("default"), args.len() == 3) {
                 Ok(()) => Ok(String::new()),
                 Err(why) => {
                     eprintln!("{why}");
@@ -309,6 +320,7 @@ fn main() -> ExitCode {
             Err(why) => return fallback_shell(&why),
         },
         ["attach"] => attach(session, false),
+        ["sessions", tail @ ..] => sessions::run(tail),
         ["setup", "claude", "-h" | "--help"] => Ok("Usage: muster setup claude\nPreview hooks and optionally install them in Claude settings.".into()),
         [cmd @ ("ls" | "attach" | "doctor" | "kill-server" | "open" | "setup"), "-h" | "--help"] => {
             let prefix = format!("muster {cmd} ");

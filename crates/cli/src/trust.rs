@@ -15,7 +15,7 @@ use std::{
     time::Instant,
 };
 
-fn prompt(label: &str) -> Result<String, String> {
+pub fn prompt(label: &str) -> Result<String, String> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err("interactive terminal required".into());
     }

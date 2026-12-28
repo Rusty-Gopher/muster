@@ -3102,3 +3102,247 @@ fn ns_38_the_diagnose_preview_matches_what_runs() {
     assert!(!muster(&d, &["kube", "plan", "oc", "a;b", "apps", "diagnose"]).0);
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// Runs the program in a pane of an outer server, against a runtime of its own.
+struct Nested {
+    outer: Server,
+    client: Client,
+    inner: PathBuf,
+}
+
+impl Nested {
+    fn new(name: &str) -> Nested {
+        let outer = server(name);
+        let inner = outer.dir.join("in");
+        for path in ["", "muster", "state", "state/muster"] {
+            std::fs::create_dir_all(inner.join(path)).unwrap();
+            std::fs::set_permissions(inner.join(path), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let mut client = attach(&outer, hello(110, 30));
+        client.wait_for("$");
+        client.keys(&format!(
+            "m() {{ env -u MUSTER XDG_RUNTIME_DIR='{0}' XDG_CONFIG_HOME='{0}' XDG_STATE_HOME='{0}/state' '{1}' \"$@\"; }}\r",
+            inner.display(),
+            env!("CARGO_BIN_EXE_muster")
+        ));
+        client.keys("clear\r");
+        client.settle();
+        Nested {
+            outer,
+            client,
+            inner,
+        }
+    }
+
+    fn cli(&self, args: &[&str]) -> (bool, String) {
+        muster(&self.inner, args)
+    }
+
+    fn save(&self, session: &str, text: &str) {
+        let path = self
+            .inner
+            .join(format!("state/muster/{session}.layout.toml"));
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn detach(&mut self) {
+        self.client.keys("\x02\x02q");
+        self.client.wait_for("[detached]");
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        for name in ["live", "saved", "made", "clean"] {
+            muster(&self.inner, &["-s", name, "kill-server"]);
+        }
+        let _ = self.outer.child.kill();
+    }
+}
+
+#[test]
+fn ns_34_sessions_lists_without_starting_or_changing_anything() {
+    let n = Nested::new("ns34-list");
+    let state = n.inner.join("state/muster");
+    assert_eq!(n.cli(&["sessions", "list"]).1.trim(), "no sessions");
+    std::fs::create_dir_all(n.inner.join("muster/workspaces")).unwrap();
+    std::fs::write(
+        n.inner.join("muster/workspaces/one.toml"),
+        "[[tab]]\n[[tab]]\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        n.inner.join("muster/workspaces/one.toml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert!(n.cli(&["-s", "live", "open", "one"]).0);
+    n.save("live", SAVED);
+    n.save("saved", SAVED);
+    n.save("damaged", "nope");
+    let runtime = n.inner.join("muster");
+    drop(std::os::unix::net::UnixListener::bind(runtime.join("stale.sock")).unwrap());
+    let hung = std::os::unix::net::UnixListener::bind(runtime.join("hung.sock")).unwrap();
+    let files = || {
+        let mut all: Vec<_> = [&state, &runtime]
+            .into_iter()
+            .flat_map(|d| std::fs::read_dir(d).unwrap())
+            .map(|e| e.unwrap().path())
+            .collect();
+        all.sort();
+        all
+    };
+    let before = files();
+    let start = Instant::now();
+    let (ok, out) = n.cli(&["sessions", "list"]);
+    assert!(ok && start.elapsed() < Duration::from_secs(3), "{out}");
+    let rows: Vec<Vec<&str>> = out
+        .lines()
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    let shown: Vec<String> = rows.iter().map(|r| r[..4.min(r.len())].join(" ")).collect();
+    assert_eq!(
+        shown,
+        [
+            "damaged Stopped · saved",
+            "hung Running · does",
+            "live Running · 1",
+            "saved Stopped · saved"
+        ],
+        "{out}"
+    );
+    assert!(out.contains("1 workspaces, 2 tabs") && out.contains("cannot be read"));
+    assert_eq!(files(), before);
+    drop(hung);
+    assert!(!n.cli(&["sessions"]).0);
+    assert!(!n.cli(&["sessions", "rename", "live", "x"]).0);
+    for taken in ["live", "saved", "damaged", "../x", "Bad"] {
+        assert!(!n.cli(&["sessions", "new", taken]).0, "{taken}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(state.join("saved.layout.toml")).unwrap(),
+        SAVED
+    );
+}
+
+#[test]
+fn ns_34_the_picker_previews_starts_and_returns() {
+    let mut n = Nested::new("ns34-pick");
+    n.save("saved", SAVED);
+    let layout = n.inner.join("state/muster/saved.layout.toml");
+    n.client.keys("m sessions\r");
+    n.client.wait_for("Stopped · saved layout");
+    n.client.keys("/sav\r\r");
+    n.client.wait_for("Start saved with this layout?");
+    n.client.wait_for("SSH web1 (manual)");
+    n.client.keys("\r");
+    n.client.wait_for("not started");
+    assert_eq!(std::fs::read_to_string(&layout).unwrap(), SAVED);
+    assert!(!n.inner.join("muster/saved.sock").exists());
+    n.client.keys("\r");
+    n.client.wait_for("Sessions  1/3");
+    n.client.keys("\r");
+    n.client.wait_for("Start saved with this layout?");
+    n.client.keys("y\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.wait_for("› kept");
+    n.detach();
+    n.client.keys("clear; m sessions\r");
+    n.client.wait_for("Running · 2 workspaces, 3 tabs");
+    n.client.keys("\r");
+    n.client.wait_for("WORKSPACES");
+    n.detach();
+    n.client.keys("clear; m sessions\r");
+    n.client.wait_for("+ New session");
+    n.client.keys("jx/new\r\r");
+    n.client.wait_for("Name for the new session");
+    n.client.keys("saved\r");
+    n.client.wait_for("already in use");
+    n.client.keys("\r");
+    n.client.wait_for("Sessions  1/3");
+    n.client.keys("j\r");
+    n.client.wait_for("Name for the new session");
+    n.client.keys("made\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.settle();
+    n.detach();
+    assert!(n.cli(&["-s", "made", "ls"]).0);
+}
+
+#[test]
+fn ns_34_fresh_settings_stay_inside_their_session() {
+    let mut n = Nested::new("ns34-fresh");
+    let personal = "[theme]\npreset = \"light\"\n";
+    write_config(&n.inner, personal);
+    std::fs::write(
+        n.inner.join("muster/inventory.yaml"),
+        include_str!("../../../examples/inventory.example.yaml"),
+    )
+    .unwrap();
+    n.client.keys("m sessions new clean --fresh\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.settle();
+    n.client.settle();
+    assert!(!n.client.text().contains("demo-lab"));
+    n.client
+        .keys("echo \"[$XDG_CONFIG_HOME][$XDG_STATE_HOME]\"\r");
+    let paths = format!("[{0}][{0}/state]", n.inner.display());
+    n.client.wait_for(&paths);
+    n.client.keys("\x02\x02t");
+    n.client.wait_for("Dark (Mint) *");
+    n.client.keys("k\r");
+    n.client.wait_for("theme saved: terminal");
+    let config = n.inner.join("muster/config.toml");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), personal);
+    let state = n.inner.join("state/muster");
+    let own = state.join("clean.settings/config.toml");
+    assert!(std::fs::read_to_string(&own).unwrap().contains("terminal"));
+    let start = Instant::now();
+    while !state.join("clean.layout.toml").exists() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // After a crash the session comes back with the settings it had.
+    let sock = muster_proto::session_socket(&n.inner, "clean");
+    let s = UnixStream::connect(&sock).unwrap();
+    let pid = rustix::net::sockopt::socket_peercred(&s).unwrap().pid;
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    n.client.wait_for("lost the connection");
+    assert!(n.cli(&["sessions", "list"]).1.contains("own settings"));
+    n.client.keys("clear; m -s clean\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.settle();
+    n.client.keys("\x02\x02t");
+    n.client.wait_for("Terminal *");
+    n.client.keys("\x1b");
+    n.detach();
+    assert!(n.cli(&["-s", "clean", "kill-server"]).0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!std::fs::read_dir(&state).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_str()
+            .unwrap()
+            .starts_with("clean")
+    }),);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), personal);
+}
+
+#[test]
+fn ns_34_two_people_choosing_one_name_do_not_share_it() {
+    let mut n = Nested::new("ns34-race");
+    n.client
+        .keys("for i in 1 2 3; do m sessions new made </dev/null; done; echo end$((1+1))\r");
+    n.client.wait_for("end2");
+    assert!(n.client.text().contains("needs a terminal"));
+    assert!(!n.inner.join("muster/made.sock").exists());
+    // Hold the name the way a server that is just starting does.
+    let lock = std::fs::File::create(n.inner.join("muster/made.lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let other = std::os::unix::net::UnixListener::bind(n.inner.join("muster/late.sock")).unwrap();
+    n.client.keys("clear; m sessions new made\r");
+    n.client.wait_for("already running");
+    drop((lock, other));
+}
