@@ -816,8 +816,14 @@ mod route_tests {
             let plain = m.command(&None).unwrap();
             assert!(route.argv.ends_with(&plain[1..]));
             let path = route.argv[2].clone();
+            // Another test may take the number over, so compare the file itself.
+            let file = || {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(&path).map(|m| (m.dev(), m.ino())).ok()
+            };
+            let before = file();
             drop(route);
-            assert!(fs::read_to_string(path).is_err());
+            assert!(before.is_some() && file() != before);
         }
     }
 
