@@ -2668,3 +2668,193 @@ fn runbook_requires_exact_interactive_approval() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
     assert!(!muster(&s.dir, &["runbook", "show", "lab/check"]).0);
 }
+
+/// A runtime whose server is started by the command under test.
+struct Cold(PathBuf);
+
+impl Cold {
+    fn new(name: &str) -> Cold {
+        let s = ssh_server(name, "");
+        assert!(muster(&s.dir, &["kill-server"]).0);
+        let d = s.dir.clone();
+        let mut s = std::mem::ManuallyDrop::new(s);
+        s.child.wait().unwrap();
+        let c = Cold(d);
+        c.write(
+            "muster/inventory.yaml",
+            include_str!("../../../examples/inventory.example.yaml"),
+        );
+        for name in ["one", "two"] {
+            c.write(
+                &format!("muster/workspaces/{name}.toml"),
+                &format!("name = \"{name}\"\n[[tab]]\n"),
+            );
+        }
+        c
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn layout(&self) -> PathBuf {
+        self.0.join("state/muster/default.layout.toml")
+    }
+
+    fn list(&self) -> String {
+        muster(&self.0, &["ls"]).1
+    }
+
+    /// Ends the server the way a power cut would.
+    fn crash(&self) {
+        let Ok(s) = UnixStream::connect(socket_path(&self.0)) else {
+            return;
+        };
+        let pid = rustix::net::sockopt::socket_peercred(&s).unwrap().pid;
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        while UnixStream::connect(socket_path(&self.0)).is_ok() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn kept(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.0.join("state/muster"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_str().unwrap().contains(".saved-"))
+            .collect()
+    }
+}
+
+impl Drop for Cold {
+    fn drop(&mut self) {
+        self.crash();
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SAVED: &str = "[[workspace]]\nname = \"kept\"\n[[workspace.tab]]\nname = \"notes\"\n[[workspace.tab]]\nhost = \"web1\"\n[[workspace]]\nname = \"other\"\n[[workspace.tab]]\n";
+
+#[test]
+fn ns_26_a_first_request_restores_before_it_opens() {
+    std::thread::scope(|scope| {
+        for (i, args) in [
+            &["open", "one"][..],
+            &["ssh", "demo-lab/master-0"],
+            &["fleet", "open", "demo-lab"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            scope.spawn(move || {
+                let c = Cold::new(&format!("ns26-{i}"));
+                c.write("state/muster/default.layout.toml", SAVED);
+                let (ok, out) = muster(&c.0, args);
+                assert!(ok, "{out}");
+                // Long enough for two autosaves.
+                std::thread::sleep(Duration::from_millis(4500));
+                let before = c.list();
+                assert!(
+                    before.starts_with("kept\n  1 notes *\n  2 web1 [disconnected]\nother\n")
+                        && before.matches("(current)").count() == 1
+                        && before.matches("\n  ").count() >= 4,
+                    "{before}"
+                );
+                let calls = std::fs::read_to_string(c.0.join("ssh-args")).unwrap_or_default();
+                assert!(!calls.contains("web1"), "{calls}");
+                c.crash();
+                let (ok, out) = muster(&c.0, &["open", "two"]);
+                assert!(ok, "{out}");
+                let after = c.list();
+                assert_eq!(after.matches("kept").count(), 1, "{after}");
+                assert_eq!(after.matches("two").count(), 1, "{after}");
+                assert!(after.contains("notes") && after.contains("other"));
+            });
+        }
+    });
+}
+
+#[test]
+fn ns_26_simultaneous_and_failed_first_requests_restore_once() {
+    let c = Cold::new("ns26-race");
+    c.write("state/muster/default.layout.toml", SAVED);
+    assert!(!muster(&c.0, &["open", "missing"]).0);
+    assert_eq!(c.list().matches("kept").count(), 1);
+    c.crash();
+    std::thread::scope(|s| {
+        for name in ["one", "two"] {
+            let c = &c;
+            s.spawn(move || {
+                let (ok, out) = muster(&c.0, &["open", name]);
+                assert!(ok, "{out}");
+            });
+        }
+    });
+    let text = c.list();
+    for name in ["kept", "other", "one", "two"] {
+        assert_eq!(text.matches(name).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn ns_27_a_layout_that_cannot_be_restored_is_kept() {
+    let many = |n: usize| "[[workspace]]\nname = \"w\"\n[[workspace.tab]]\n".repeat(n);
+    std::thread::scope(|scope| {
+        for (i, (text, mode)) in [
+            ("not toml".to_string(), 0o600),
+            (many(33), 0o600),
+            (SAVED.to_string(), 0o666),
+            ("x".repeat((1 << 20) + 1), 0o600),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            scope.spawn(move || {
+                let c = Cold::new(&format!("ns27-{i}"));
+                c.write("state/muster/default.layout.toml", &text);
+                std::fs::set_permissions(c.layout(), std::fs::Permissions::from_mode(mode))
+                    .unwrap();
+                assert!(muster(&c.0, &["open", "one"]).0);
+                std::thread::sleep(Duration::from_millis(2500));
+                let kept = c.kept();
+                assert_eq!(kept.len(), 1);
+                assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), text);
+                assert!(std::fs::read_to_string(c.layout()).unwrap().contains("one"));
+                assert!(muster(&c.0, &["kill-server"]).0);
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(!c.layout().exists() && kept[0].exists());
+            });
+        }
+    });
+}
+
+#[test]
+fn ns_27_an_unused_server_leaves_the_layout_alone() {
+    let c = Cold::new("ns27-unused");
+    c.write("state/muster/default.layout.toml", SAVED);
+    let mut child = spawn(&c.0);
+    while UnixStream::connect(socket_path(&c.0)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(muster(&c.0, &["kill-server"]).0);
+    child.wait().unwrap();
+    assert_eq!(std::fs::read_to_string(c.layout()).unwrap(), SAVED);
+}
+
+#[test]
+fn ns_27_workspaces_stop_at_the_limit_that_can_be_saved() {
+    let c = Cold::new("ns27-limit");
+    c.write(
+        "state/muster/default.layout.toml",
+        &"[[workspace]]\nname = \"w\"\n[[workspace.tab]]\n".repeat(32),
+    );
+    let (ok, out) = muster(&c.0, &["open", "one"]);
+    assert!(!ok && out.contains("at most 32 workspaces"), "{out}");
+    std::thread::sleep(Duration::from_millis(2500));
+    let (ok, text) = muster(&c.0, &["restore"]);
+    assert!(ok && text.matches('w').count() >= 32, "{text}");
+    assert!(c.kept().is_empty());
+}

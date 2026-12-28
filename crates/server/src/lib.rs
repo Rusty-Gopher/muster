@@ -95,6 +95,10 @@ struct Inner {
     dirty: bool,
     full: bool,
     bell: bool,
+    /// The saved layout was brought back, or there was none (FR-3).
+    restored: bool,
+    /// The file on disk holds more than this session does; leave it alone.
+    hold_layout: bool,
 }
 
 struct Shared {
@@ -108,6 +112,7 @@ struct Shared {
     clipboard: Arc<clipboard::Clipboard>,
     /// Where the layout is saved; removed when the server ends on purpose (FR-3).
     layout: Option<PathBuf>,
+    saving: Mutex<()>,
     sock: PathBuf,
     _lock: File,
 }
@@ -121,13 +126,18 @@ impl Shared {
     }
 
     fn stop(&self) -> ! {
-        let client = self.lock().client.take();
+        let (client, finished) = {
+            let mut g = self.lock();
+            (g.client.take(), g.restored && !g.hold_layout)
+        };
         if let Some(c) = client {
             let _ = c.send(&ServerMsg::Exited);
             c.close();
         }
         let _ = fs::remove_file(&self.sock);
-        if let Some(p) = &self.layout {
+        // Kept until exit, so an autosave cannot write the file back.
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = self.layout.as_ref().filter(|_| finished) {
             let _ = fs::remove_file(p);
         }
         std::process::exit(0)
@@ -372,13 +382,83 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     }
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
-    fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&tmp)?
-        .write_all(text.as_bytes())?;
+        .open(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
     fs::rename(&tmp, path)
+}
+
+/// Replaces the saved layout only with one that can be read back.
+fn save_layout(path: &Path, text: &str) -> Result<(), String> {
+    if text.len() as u64 > config::MAX_OWN_FILE {
+        return Err("too large".into());
+    }
+    config::parse_layout(text)?;
+    write_private(path, text).map_err(|e| e.to_string())
+}
+
+type Layout = Vec<(String, Vec<config::TabSpec>)>;
+
+/// Read without the state lock; `None` when there is nothing to restore.
+fn saved_layout(sh: &Shared) -> Option<Result<Layout, String>> {
+    if sh.lock().restored {
+        return None;
+    }
+    match config::read_own_or_missing(sh.layout.as_ref()?, sh.uid) {
+        Ok(None) => None,
+        Ok(Some(text)) => Some(config::parse_layout(&text)),
+        Err(e) => Some(Err(e)),
+    }
+}
+
+/// Brings the saved workspaces back once, before the first request adds its own (FR-3).
+fn restore_saved(
+    sh: &Arc<Shared>,
+    g: &mut Inner,
+    saved: Option<Result<Layout, String>>,
+) -> Option<String> {
+    if std::mem::replace(&mut g.restored, true) {
+        return None;
+    }
+    let mut problem = None;
+    match saved? {
+        Err(e) => problem = Some(e),
+        Ok(spaces) => {
+            for (name, tabs) in spaces {
+                let made = g
+                    .state
+                    .add_workspace(&name, &tabs, true, &mut |st, l| spawn_pane(sh, st, l));
+                if let Err(e) = made {
+                    problem = Some(format!("{name}: {e}"));
+                }
+            }
+            g.state.ws = 0;
+        }
+    }
+    g.hold_layout = problem.is_some();
+    problem
+}
+
+/// Moves a layout that did not come back whole out of the way of the next save.
+fn keep_layout(sh: &Shared, g: &mut Inner, problem: &str) {
+    let Some(path) = &sh.layout else { return };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let copy = path.with_extension(format!("toml.saved-{stamp}"));
+    eprintln!("muster: saved layout not restored: {problem}");
+    g.state.message = Some(match fs::rename(path, &copy) {
+        Ok(()) => {
+            g.hold_layout = false;
+            format!("layout not fully restored, kept as {}", copy.display())
+        }
+        Err(e) => format!("layout not restored and saving is off: {e}"),
+    });
+    g.dirty = true;
 }
 
 /// Scrollback is pane text; a modeline in it must not set options in the editor.
@@ -536,6 +616,8 @@ pub fn run(session: &str) -> Result<(), String> {
             dirty: false,
             full: false,
             bell: false,
+            restored: false,
+            hold_layout: false,
         }),
         wake: Condvar::new(),
         render_waiting: AtomicBool::new(false),
@@ -545,6 +627,7 @@ pub fn run(session: &str) -> Result<(), String> {
         uid: uid.as_raw(),
         clipboard: clipboard::Clipboard::start(),
         layout: layout_path(session),
+        saving: Mutex::new(()),
         sock,
         _lock: lock,
     });
@@ -568,9 +651,29 @@ pub fn run(session: &str) -> Result<(), String> {
             let mut last = String::new();
             loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let text = sh.lock().state.layout_text();
-                if !text.is_empty() && text != last && write_private(&path, &text).is_ok() {
-                    last = text;
+                let text = {
+                    let g = sh.lock();
+                    if g.hold_layout {
+                        continue;
+                    }
+                    g.state.layout_text()
+                };
+                if text.is_empty() || text == last {
+                    continue;
+                }
+                let result = {
+                    let _saving = sh.saving.lock().unwrap_or_else(|e| e.into_inner());
+                    save_layout(&path, &text)
+                };
+                // A failed save is retried when the layout next changes.
+                last = text;
+                if let Err(e) = result {
+                    eprintln!("muster: layout not saved: {e}");
+                    let mut g = sh.lock();
+                    g.state.message = Some(format!("layout not saved: {e}"));
+                    g.dirty = true;
+                    drop(g);
+                    sh.wake.notify_all();
                 }
             }
         });
@@ -815,12 +918,7 @@ fn send_to_clipboard(sh: &Shared, text: String) {
 }
 
 fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
-    // Read before the lock is taken; it is only used when the server has no tabs yet.
-    let saved = sh
-        .layout
-        .as_ref()
-        .and_then(|p| config::read_own(p, sh.uid).ok())
-        .and_then(|t| config::parse_layout(&t).ok());
+    let saved = saved_layout(sh);
     let mut g = sh.lock();
     let old = g.client.take();
     g.generation += 1;
@@ -837,16 +935,10 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     st.awaiting_key = false;
     st.cancel_clipboard();
     st.end_drag();
-    let saved = saved.filter(|_| st.workspaces.is_empty());
-    for (name, tabs) in saved.unwrap_or_default() {
-        if let Err(e) = st.add_workspace(&name, &tabs, true, &mut |st, l| spawn_pane(sh, st, l)) {
-            st.message = Some(format!("could not restore {name}: {e}"));
-        }
-    }
-    if !st.workspaces.is_empty() {
-        st.ws = 0;
-    }
+    let problem = restore_saved(sh, &mut g, saved);
+    let st = &mut g.state;
     if let Err(e) = st.ensure_first(&mut |st, cwd| spawn_pane(sh, st, cwd)) {
+        g.hold_layout = true;
         drop(g);
         let _ = conn.send(&ServerMsg::Detached(format!("cannot start the shell: {e}")));
         sh.stop()
@@ -862,6 +954,9 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
         pane.term.palette = palette;
     }
     st.relayout();
+    if let Some(e) = problem {
+        keep_layout(sh, &mut g, &e);
+    }
     g.dirty = true;
     g.full = true;
     let generation = g.generation;
@@ -902,6 +997,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                 })
             });
             let disk = uses_inventory.then(inventory::load);
+            let saved = saved_layout(sh);
             let mut g = sh.lock();
             let spec = if disk.is_some_and(|r| r.as_ref() != Ok(&g.state.config.inventory)) {
                 Err("inventory changed or invalid, check and reload with Ctrl+B R".into())
@@ -911,12 +1007,20 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             if g.state.env.is_empty() {
                 g.state.env = env;
             }
+            let problem = restore_saved(sh, &mut g, saved);
             let opened = spec.and_then(|(title, tabs)| {
                 let count = g
                     .state
                     .add_workspace(&title, &tabs, false, &mut |st, l| spawn_pane(sh, st, l))?;
                 Ok(format!("opened {title} with {count} tabs"))
             });
+            if g.state.workspaces.is_empty() {
+                // Nothing runs yet, so the next request may try the saved layout again.
+                g.restored = false;
+                g.hold_layout = false;
+            } else if let Some(e) = problem {
+                keep_layout(sh, &mut g, &e);
+            }
             let reply = opened.unwrap_or_else(|e: String| format!("error: {e}"));
             g.dirty = true;
             g.full = true;

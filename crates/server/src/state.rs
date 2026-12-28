@@ -1,7 +1,7 @@
 //! Workspaces, tabs, panes and what each key does. No sockets or threads here.
 
 use crate::compose::TabHit;
-use crate::config::{ACTIONS, Action, Config, TabSpec, quote};
+use crate::config::{ACTIONS, Action, Config, MAX_SESSION_PANES, MAX_SPACES, TabSpec, quote};
 use crate::copy::{Copy, Outcome};
 use crate::input::{Mouse, Scroll, Token};
 use crate::keys::{self, Key};
@@ -846,6 +846,9 @@ impl State {
     }
 
     fn open_host(&mut self, host: String, spawn: Spawn) {
+        if !self.room(0, 1) {
+            return;
+        }
         let Some(w) = self.workspaces.get(self.ws) else {
             return;
         };
@@ -1504,7 +1507,28 @@ impl State {
         }
     }
 
+    /// The limits of the saved layout also hold while the session runs, so it can always be saved.
+    fn room(&mut self, spaces: usize, panes: usize) -> bool {
+        let used: usize = self
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| t.panes.len())
+            .sum();
+        if self.workspaces.len() + spaces > MAX_SPACES {
+            self.message = Some(format!("a session holds at most {MAX_SPACES} workspaces"));
+        } else if used + panes > MAX_SESSION_PANES {
+            self.message = Some(format!("a session holds at most {MAX_SESSION_PANES} panes"));
+        } else {
+            return true;
+        }
+        false
+    }
+
     fn new_workspace(&mut self, name: String, spawn: Spawn) {
+        if !self.room(1, 1) {
+            return;
+        }
         match spawn(self, Launch::default()) {
             Ok(pane) => {
                 let name = if name.is_empty() {
@@ -1543,6 +1567,9 @@ impl State {
                 }
                 .into(),
             );
+            return;
+        }
+        if !self.room(0, 1) {
             return;
         }
         let cwd = self.focused().and_then(PaneRt::cwd);
@@ -1605,6 +1632,9 @@ impl State {
         name: Option<String>,
         spawn: Spawn,
     ) -> Result<(), String> {
+        if !self.room(0, 1) {
+            return Err(self.message.take().unwrap_or_default());
+        }
         let Some(w) = self.workspaces.get(self.ws) else {
             return Err("there is no workspace".into());
         };
@@ -1630,6 +1660,13 @@ impl State {
         dormant: bool,
         spawn: Spawn,
     ) -> Result<usize, String> {
+        let panes = tabs
+            .iter()
+            .map(|t| t.saved.as_ref().map_or(1, |s| s.panes.len()))
+            .sum();
+        if !self.room(1, panes) {
+            return Err(self.message.take().unwrap_or_default());
+        }
         let mut made: Vec<Tab> = Vec::new();
         for spec in tabs.iter().take(MAX_TABS) {
             match crate::restore::spawn_tab(self, spec, dormant, spawn) {
@@ -1978,6 +2015,7 @@ impl State {
             Action::NewTab if count >= MAX_TABS => {
                 self.message = Some(format!("a workspace holds at most {MAX_TABS} tabs"))
             }
+            Action::NewTab if !self.room(0, 1) => {}
             Action::NewTab => {
                 let cwd = self.focused().and_then(PaneRt::cwd);
                 match spawn(
@@ -2289,7 +2327,7 @@ impl State {
                 ];
                 if self.workspaces[self.ws].tabs.len() >= MAX_TABS {
                     self.message = Some("workspace tab limit reached".into());
-                } else {
+                } else if self.room(0, 1) {
                     match spawn(
                         self,
                         Launch {

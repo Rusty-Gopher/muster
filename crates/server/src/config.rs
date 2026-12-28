@@ -8,7 +8,9 @@ use toml::{Table, Value};
 
 const MAX_SPEC_TABS: usize = 64;
 pub(crate) const MAX_OWN_FILE: u64 = 1 << 20;
-const MAX_SPEC_SPACES: usize = 32;
+pub(crate) const MAX_SPACES: usize = 32;
+/// Panes in one session, and so in its saved layout.
+pub(crate) const MAX_SESSION_PANES: usize = 256;
 
 /// One tab in a workspace file or in the saved layout (FR-3, FR-20).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -467,7 +469,7 @@ pub fn parse_layout(text: &str) -> Result<Vec<(String, Vec<TabSpec>)>, String> {
         return Err("no workspace".into());
     };
     let mut out = Vec::new();
-    if spaces.is_empty() || spaces.len() > MAX_SPEC_SPACES {
+    if spaces.is_empty() || spaces.len() > MAX_SPACES {
         return Err("invalid workspace count".into());
     }
     let mut total = 0;
@@ -491,7 +493,7 @@ pub fn parse_layout(text: &str) -> Result<Vec<(String, Vec<TabSpec>)>, String> {
         for item in items {
             let tab = crate::restore::parse(item)?;
             total += tab.saved.as_ref().map_or(1, |s| s.panes.len());
-            if total > 256 {
+            if total > MAX_SESSION_PANES {
                 return Err("too many restored panes".into());
             }
             tabs.push(tab);
@@ -1022,5 +1024,35 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(!Config::load(&path, uid).unwrap().mouse);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ns_27_layout_limits_are_exact() {
+        let tab = |panes: usize| {
+            if panes == 1 {
+                return "[[workspace.tab]]\n".to_string();
+            }
+            let tree = (0..panes - 1)
+                .map(|i| format!("v500 {i} "))
+                .collect::<String>();
+            format!(
+                "[[workspace.tab]]\ntree = \"{tree}{}\"\nfocus = 0\npane = [{}]\n",
+                panes - 1,
+                "{},".repeat(panes)
+            )
+        };
+        let space = |tabs: &str| format!("[[workspace]]\nname = \"w\"\n{tabs}");
+        for (text, ok) in [
+            (space(&tab(1)).repeat(32), true),
+            (space(&tab(1)).repeat(33), false),
+            (space(&tab(1).repeat(64)), true),
+            (space(&tab(1).repeat(65)), false),
+            (space(&tab(16)), true),
+            (space(&tab(17)), false),
+            (space(&tab(16).repeat(16)), true),
+            (space(&tab(16).repeat(16)) + &space(&tab(1)), false),
+        ] {
+            assert_eq!(parse_layout(&text).is_ok(), ok, "{}", text.len());
+        }
     }
 }
