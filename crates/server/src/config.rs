@@ -23,6 +23,7 @@ pub struct TabSpec {
 pub enum Action {
     Detach,
     NewTab,
+    DuplicateSsh,
     CloseTab,
     NextTab,
     PrevTab,
@@ -96,6 +97,12 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
     (Action::Help, "help", "?", "show this help"),
     (Action::Detach, "detach", "q", "detach; panes keep running"),
     (Action::NewTab, "new_tab", "c", "new tab"),
+    (
+        Action::DuplicateSsh,
+        "duplicate_ssh",
+        "u",
+        "duplicate SSH tab",
+    ),
     (Action::CloseTab, "close_tab", "X", "close tab"),
     (Action::NextTab, "next_tab", "n", "next tab"),
     (Action::PrevTab, "prev_tab", "p", "previous tab"),
@@ -768,6 +775,7 @@ mod tests {
             ('t', Action::ThemePicker),
             ('q', Action::Detach),
             ('c', Action::NewTab),
+            ('u', Action::DuplicateSsh),
             ('X', Action::CloseTab),
             ('n', Action::NextTab),
             ('p', Action::PrevTab),

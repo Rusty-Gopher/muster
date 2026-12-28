@@ -41,6 +41,7 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 | `z` | Zoom the focused pane or return to the split layout |
 | `w` | Switch workspaces |
 | `s` | Choose an SSH host |
+| `u` | Duplicate the focused SSH connection |
 | `g` | Find a pane, agent, or command |
 | `q` | Detach and leave the session running |
 
@@ -282,6 +283,74 @@ The first two commands create workspaces. The last attaches to the session.
 Choose up to 64 tabs or 16 split panes. Existing SSH aliases still work.
 Templates accept `host = "demo-lab/master-0"`.
 
+## Fleet checks and key recovery
+
+Press **Ctrl+B**, then **u**, or right-click a tab and choose **Duplicate SSH tab**.
+This opens a second connection to the focused pane’s destination. Running
+commands, remote working directories and environment changes stay in the original shell.
+
+Right-click an inventory host or cluster in the sidebar. Choose **h** to test
+SSH or **k** to review host keys. Press Enter to cancel. From a shell, use
+
+```sh
+muster fleet health demo-lab
+muster fleet keys demo-lab/master-0
+muster fleet keys demo-lab
+```
+
+Health runs the remote command `true` using system OpenSSH in batch mode
+with strict host checking. Times include authentication and command startup.
+Checks run sequentially with an eight-second timeout per host. For periodic
+checks, run `watch -n 60 muster fleet health demo-lab` and stop with Ctrl+C.
+OpenSSH still reads your configuration, including jump host settings.
+
+After an SSH failure (exit 255) on a direct inventory IP using system SSH,
+type `review` to check for changed keys. Other failures can produce the same
+exit code. Review uses `ssh -G` to check routing, `ssh-keygen` to find existing
+entries and `ssh-keyscan` to fetch an Ed25519 candidate.
+
+**Verify the new fingerprint through a trusted channel**, such as the machine
+console. A scan alone cannot establish identity. Enter the complete SHA256
+fingerprint from that channel, or press Enter to leave trust unchanged.
+Approval replaces **all listed keys for that address and port** with the
+verified Ed25519 key. Muster saves a private `known_hosts.muster-*.bak` next
+to `~/.ssh/known_hosts` before replacing the file. The SSH failure prompt
+retries once with strict checking. The fleet command reviews each host separately
+and leaves connections alone.
+
+Use OpenSSH directly for first connections, jump hosts, host aliases, shared
+entries, certificate authorities and custom trust files. Review requires a
+regular user-owned file (up to 1 MiB) and a private, user-controlled SSH directory.
+No scan runs at startup or on sidebar redraw.
+
+## Runbooks
+
+Create `~/.config/muster/runbooks.yaml` (or use `$XDG_CONFIG_HOME/muster`).
+Keep it private with `chmod 600`. Use a simple YAML mapping with one command
+per line. Adjust absolute executable paths and contexts for your machine.
+
+```yaml
+demo-lab/health: /usr/bin/oc --context=demo get clusteroperators
+demo-lab/warnings: /usr/bin/kubectl --context=demo -n apps get events --field-selector=type=Warning
+local/disk: /usr/bin/df -h
+```
+
+```sh
+muster runbook list health
+muster runbook show demo-lab/health
+muster runbook run demo-lab/health
+```
+
+Search matches names and command text. Each name has a scope and a label.
+A matching production inventory cluster adds a warning. The scope is a label,
+so check the actual target in the command. Type the full name to run the
+previewed program locally with your permissions. Leave credentials out of
+commands. Only use trusted files and programs.
+
+Use up to 256 entries. Arguments are separated by spaces. Quotes, expansion,
+pipes and redirection are unsupported. Commands are limited to 1024 ASCII
+characters. The file must belong to you and deny group and other writes.
+
 ## Cluster checks
 
 Only an explicit `kube pick` or `kube run` starts a cluster client. Starting
@@ -321,6 +390,23 @@ muster kube plan kubectl demo default forward api-0 8080:80
 Available actions include `namespaces`, `nodes`, `pods`, `deployments`, `events`,
 `describe POD`, `logs POD`, `previous POD`, `follow POD`, `health`, `metrics`,
 `metrics pods` and `forward POD LOCAL:REMOTE`. Logs accept a container name.
+
+### Diagnostics
+
+Choose **diagnose** in the picker or run
+
+```sh
+muster kube run oc demo apps diagnose
+muster kube run kubectl demo apps rollout api
+```
+
+The report shows nodes, pods needing attention (including restarts),
+deployment replica counts, warning events, pending CSRs and, with `oc`,
+cluster operators. Pods, deployments and events use the selected namespace.
+Each section shows up to 50 matching rows. An unavailable query marks the
+report incomplete and the CLI exits unsuccessfully. Inspect each section
+even when every query succeeds. For individual checks use `warnings`,
+`csrs`, `operators` (oc only) or `rollout NAME` for one deployment snapshot.
 
 ### Foreground jobs
 

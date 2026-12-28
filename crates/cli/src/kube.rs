@@ -1,5 +1,5 @@
 //! Offline command planning. External clients own authentication and context.
-const USAGE: &str = "kube [oc|kubectl] CONTEXT NAMESPACE nodes|namespaces|pods|deployments|events|health|metrics|describe POD|logs POD [CONTAINER]|previous POD [CONTAINER]|follow POD [CONTAINER]|forward POD LOCAL:REMOTE";
+const USAGE: &str = "kube [oc|kubectl] CONTEXT NAMESPACE nodes|namespaces|pods|deployments|events|rollout DEPLOYMENT|warnings|operators|csrs|health|metrics|describe POD|logs POD [CONTAINER]|previous POD [CONTAINER]|follow POD [CONTAINER]|forward POD LOCAL:REMOTE";
 
 fn token(s: &str, extra: &str) -> bool {
     !s.is_empty()
@@ -59,6 +59,12 @@ pub fn plan(args: &[&str]) -> Result<Vec<String>, String> {
         ["metrics", "pods"] if client == "oc" => vec!["adm", "top", "pods"],
         ["metrics"] => vec!["top", "nodes"],
         ["metrics", "pods"] => vec!["top", "pods"],
+        ["rollout", name] if token(name, "") => {
+            vec!["rollout", "status", "deployment", *name, "--watch=false"]
+        }
+        ["warnings"] => vec!["get", "events", "--field-selector=type=Warning"],
+        ["operators"] if client == "oc" => vec!["get", "clusteroperators"],
+        ["csrs"] => vec!["get", "csr"],
         ["health"] => vec!["get", "nodes", "--no-headers"],
         ["forward", pod, ports] if token(pod, "") => {
             let valid = |p: &str| {
@@ -125,4 +131,16 @@ mod tests {
                 .contains(&"--address=127.0.0.1".into())
         );
     }
+}
+
+#[test]
+fn diagnostics_are_scoped() {
+    let args = plan(&["kubectl", "demo", "apps", "rollout", "api"]).unwrap();
+    assert!(
+        args.ends_with(
+            &["rollout", "status", "deployment", "api", "--watch=false"].map(String::from)
+        )
+    );
+    assert!(plan(&["oc", "demo", "apps", "rollout", "--help"]).is_err());
+    assert!(plan(&["kubectl", "demo", "apps", "operators"]).is_err());
 }

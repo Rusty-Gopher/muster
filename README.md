@@ -9,6 +9,7 @@ Linux terminal multiplexer for shells, SSH fleets, coding agents, and Kubernetes
 - **Ubuntu 24.04+ / Debian 13+ · amd64** — [Download v0.9.0](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster_0.9.0-1_amd64.deb) · [Verify and install](GUIDE.md#install)
 - **Linux** — [Portable archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/muster-v0.9.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.9.0/SHA256SUMS) · [Rust build](GUIDE.md#install)
 - **Start or reconnect** — `muster` · **New session** — `muster -s lab` · **Diagnostics** — `muster doctor`
+- **New session with default settings** — `XDG_CONFIG_HOME="$(mktemp -d)" muster -s fresh-$(date +%s)`
 
 ## SSH and cluster commands
 
@@ -20,9 +21,13 @@ Linux terminal multiplexer for shells, SSH fleets, coding agents, and Kubernetes
 | [Create an inventory](GUIDE.md#ssh-inventory) | `muster inventory init` |
 | Validate or list hosts | `muster inventory validate` · `muster fleet list` |
 | Open one host | `muster ssh demo-lab/master-0` |
+| [Check SSH access](GUIDE.md#fleet-checks-and-key-recovery) | `muster fleet health demo-lab` |
+| Review changed keys | `muster fleet keys demo-lab/master-0` |
+| [Find saved commands](GUIDE.md#runbooks) | `muster runbook list health` |
 | Open a grid | `muster fleet open demo-lab --layout grid` |
 | Browse OpenShift or Kubernetes | `muster kube pick oc` · `muster kube pick kubectl` |
 | Preview a query offline | `muster kube plan oc demo apps pods` |
+| [Troubleshoot a namespace](GUIDE.md#diagnostics) | `muster kube run oc demo apps diagnose` |
 | Check pods | `muster kube run oc demo apps pods` |
 | [Monitor node health](GUIDE.md#monitoring) | `muster kube run oc demo apps health \| muster monitor demo-lab nodes` |
 | Check CPU and memory | `muster kube run oc demo apps metrics` |
@@ -39,6 +44,7 @@ Linux terminal multiplexer for shells, SSH fleets, coding agents, and Kubernetes
 | `c` · `w` | New tab · Switch [workspaces](GUIDE.md#project-workspaces) |
 | `v` · `-` | Split right · Split below |
 | `f` · `z` · `i` | Float · Zoom · Inspect process |
+| `u` | Duplicate the focused SSH connection in a new tab |
 | `s` · `o` | Pick an SSH host · Jump to a [waiting agent](GUIDE.md#agent-status) |
 | `t` · `b` · `R` | [Preview themes](GUIDE.md#appearance) · Toggle sidebar · Reload config |
 | `q` | Detach |

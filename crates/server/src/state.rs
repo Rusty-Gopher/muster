@@ -343,6 +343,7 @@ pub const TAB_MENU: &[Action] = &[
     Action::MoveTabRight,
     Action::NewTab,
     Action::CloseTab,
+    Action::DuplicateSsh,
 ];
 pub const WORKSPACE_MENU: &[Action] = &[
     Action::RenameWorkspace,
@@ -358,6 +359,7 @@ pub fn menu_label(a: Action) -> &'static str {
         Action::MoveTabLeft => "Move left",
         Action::MoveTabRight => "Move right",
         Action::NewTab => "New tab",
+        Action::DuplicateSsh => "Duplicate SSH tab",
         Action::CloseTab => "Close tab",
         Action::RenameWorkspace => "Rename workspace",
         Action::NewWorkspace => "New workspace",
@@ -1966,6 +1968,13 @@ impl State {
                 self.sidebar = !self.sidebar;
                 self.relayout();
             }
+            Action::DuplicateSsh => {
+                if let Some(host) = self.focused().and_then(|p| p.host.clone()) {
+                    self.open_host(host, spawn);
+                } else {
+                    self.message = Some("Focus an SSH pane to duplicate it".into());
+                }
+            }
             Action::NewTab if count >= MAX_TABS => {
                 self.message = Some(format!("a workspace holds at most {MAX_TABS} tabs"))
             }
@@ -2266,6 +2275,39 @@ impl State {
             let Some(row) = (m.y as usize).checked_sub(1) else {
                 return;
             };
+            if !m.release
+                && m.button == 2
+                && let Some((_, id)) = self
+                    .fleet_rows(area)
+                    .into_iter()
+                    .find(|(y, _)| *y == usize::from(m.y))
+            {
+                let program = vec![
+                    "/proc/self/exe".into(),
+                    "__fleet_review".into(),
+                    id.to_owned(),
+                ];
+                if self.workspaces[self.ws].tabs.len() >= MAX_TABS {
+                    self.message = Some("workspace tab limit reached".into());
+                } else {
+                    match spawn(
+                        self,
+                        Launch {
+                            program: Some(program),
+                            ..Launch::default()
+                        },
+                    ) {
+                        Ok(pane) => {
+                            let w = &mut self.workspaces[self.ws];
+                            w.active += 1;
+                            w.tabs.insert(w.active, Tab::new(pane));
+                            self.relayout();
+                        }
+                        Err(e) => self.message = Some(format!("cannot review fleet: {e}")),
+                    }
+                }
+                return;
+            }
             if !m.release && m.button == 0 {
                 if let Some(id) = self
                     .fleet_rows(area)

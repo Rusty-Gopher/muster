@@ -8,7 +8,9 @@ mod kube;
 mod monitor;
 mod project;
 mod recovery;
+mod runbook;
 mod setup;
+mod trust;
 
 use muster_proto::{ClientMsg, ServerMsg, read_body, session_socket, valid_name};
 use std::io::Write;
@@ -38,6 +40,8 @@ Usage:
   muster kube run [same options] CONTEXT NS ACTION    explicit cluster query
   muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
   muster inventory init|validate|list|show NAME   manage local SSH inventory
+  muster fleet health|keys CLUSTER[/HOST]    check SSH or review host keys
+  muster runbook list [FILTER]|show NAME|run NAME
   muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
   muster ssh CLUSTER/HOST    open an inventory workspace
   muster template new NAME     create a split workspace in the current project
@@ -303,6 +307,10 @@ fn main() -> ExitCode {
         ["monitor",tail @ ..]=>monitor::stream(tail),
         ["kube",mode@("pick"|"run"),tail @ ..]=>cluster::run(mode,tail),
         ["kube","plan",tail @ ..]=>kube::plan(tail).map(|v|v.join(" ")),
+        ["runbook",tail @ ..]=>runbook::run(tail),
+        ["fleet",action @ ("health"|"keys"),id]=>trust::fleet(action,id),
+        ["__fleet_review",id]=>trust::menu(id),
+        ["__connect",id,program @ ..]=>trust::connect(id,program),
         ["inventory"|"fleet"|"ssh",..]=>fleet::run(session,&args),
         ["open", name] if !name.starts_with('-') => open(session, name),
         ["template","new",name]=>template(name),

@@ -2408,12 +2408,27 @@ fn inventory_jump_picker_reload_and_grid() {
     a.wait_bar("config reloaded");
     a.prefix("b");
     a.wait_for("demo-lab");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("demo-lab"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<2;4;{row}M\x1b[<2;4;{row}m"));
+    a.wait_for("Review host keys");
+    a.keys("\r");
+    a.settle();
+    assert!(!a.text().contains("Review host keys"));
+    assert!(!s.dir.join("ssh-args").exists());
     a.prefix("s");
     a.keys("west vip\x04");
     a.wait_for("Jump: gateway.example.invalid");
     a.keys("\x04\r");
     a.wait_for("FAKE-SSH 4 args: -J gateway.example.invalid -- operator@192.0.2.13");
     a.wait_for("master-2 · rack-a04");
+    a.prefix("u");
+    a.wait_for("3 demo-lab/master-2");
+    a.wait_for("FAKE-SSH 4 args: -J gateway.example.invalid -- operator@192.0.2.13");
     let (ok, out) = muster(
         &s.dir,
         &[
@@ -2575,6 +2590,17 @@ fn kube_explicit_reads_only() {
         &["kube", "run", "oc", "demo", "apps", "deployments"],
     );
     assert!(!ok && !text.contains("private-error"));
+    let (ok, text) = muster(&s.dir, &["kube", "run", "oc", "demo", "apps", "diagnose"]);
+    assert!(
+        !ok && text.contains("Incomplete diagnostic report")
+            && text.contains("-- operators --")
+            && !text.contains("private-error")
+    );
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("--field-selector=type=Warning")
+    );
 }
 
 #[test]
@@ -2615,4 +2641,30 @@ fn kube_forward_is_local_foreground_and_interruptible() {
         &["kube", "run", "oc", "demo", "apps", "follow", "web"],
     );
     assert!(ok && out.contains("log line") && !out.contains(['\x1b', '\x07']));
+}
+
+#[test]
+fn runbook_requires_exact_interactive_approval() {
+    let s = server("runbooks");
+    let path = s.dir.join("muster/runbooks.yaml");
+    std::fs::write(&path, "lab/check: /usr/bin/cp /etc/os-release marker\n").unwrap();
+    assert_eq!(
+        muster(&s.dir, &["runbook", "list", "CHECK"]).1.trim(),
+        "lab/check"
+    );
+    assert!(!muster(&s.dir, &["runbook", "run", "lab/check"]).0);
+    let mut a = attach(&s, hello(110, 24));
+    a.wait_for("$");
+    let command = format!("'{}' runbook run lab/check\r", env!("CARGO_BIN_EXE_muster"));
+    a.keys(&command);
+    a.wait_for("Type lab/check to execute");
+    a.keys("no\r");
+    a.wait_for("cancelled");
+    assert!(!s.dir.join("marker").exists());
+    a.keys(&command);
+    a.settle();
+    a.keys("lab/check\r");
+    wait_file(&s.dir.join("marker"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(!muster(&s.dir, &["runbook", "show", "lab/check"]).0);
 }

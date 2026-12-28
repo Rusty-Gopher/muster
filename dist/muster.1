@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-24" "muster 0.9.0" "User Commands"
+.TH MUSTER 1 "2026-12-28" "muster 0.10.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -19,6 +19,15 @@ can.
 .TP
 .B inventory init|validate|list|show
 Manage the private inventory in ~/.config/muster/inventory.yaml.
+.TP
+.B fleet health|keys CLUSTER[/HOST]
+Test SSH access or review keys. Verify each replacement fingerprint independently.
+.TP
+.B runbook list [FILTER]|show NAME|run NAME
+Search, preview or explicitly run local commands from ~/.config/muster/runbooks.yaml.
+.TP
+.B kube run oc|kubectl CONTEXT NS diagnose
+Show a read-only cluster and namespace troubleshooting report.
 .TP
 .B fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
 Open matching machines in a workspace using OpenSSH.

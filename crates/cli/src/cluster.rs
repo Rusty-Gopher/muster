@@ -91,6 +91,56 @@ impl Target<'_> {
     }
 
     fn read(&self, args: &[&str]) -> Result<String, String> {
+        let [ctx, ns, "diagnose"] = args else {
+            return self.snapshot(args);
+        };
+        let mut report = String::new();
+        let mut failures = 0;
+        for kind in [
+            "nodes",
+            "pods",
+            "deployments",
+            "warnings",
+            "csrs",
+            "operators",
+        ] {
+            if kind == "operators" && self.client != "oc" {
+                continue;
+            }
+            report.push_str(&format!("\n-- {kind} --\n"));
+            let query = [*ctx, *ns, kind];
+            let data = match self.snapshot(&query) {
+                Ok(data) => data,
+                Err(e) => {
+                    failures += 1;
+                    report.push_str(&format!("Unavailable: {e}\n"));
+                    continue;
+                }
+            };
+            let mut rows = data.lines().filter(|line| !line.trim().is_empty());
+            if let Some(header) = rows.next() {
+                report.push_str(header);
+                report.push('\n');
+            }
+            let mut count = 0;
+            for row in rows.filter(|line| relevant(kind, line)) {
+                if count < 50 {
+                    report.push_str(row);
+                    report.push('\n');
+                }
+                count += 1;
+            }
+            report.push_str(&format!("{count} matching rows (up to 50 shown)\n"));
+        }
+        if failures > 0 {
+            return Err(format!(
+                "Incomplete diagnostic report ({failures} failed queries)\n{report}"
+            ));
+        }
+        Ok(report)
+    }
+
+    fn snapshot(&self, args: &[&str]) -> Result<String, String> {
         let cmd = self.command(args)?;
         let mut child = Command::new("/usr/bin/timeout")
             .args(["-k", "2", "20"])
@@ -218,11 +268,15 @@ impl Target<'_> {
             "health",
             "metrics",
             "metrics pods",
+            "diagnose",
         ];
         while let Some(i) = table(&actions, &title, true, false)? {
             let mut args = vec![ctx, ns];
             args.extend(actions[i].split_whitespace());
-            let data = self.read(&args)?;
+            let data = match self.read(&args) {
+                Err(e) if actions[i] == "diagnose" => e,
+                result => result?,
+            };
             let rows: Vec<_> = data.lines().collect();
             if rows.is_empty() {
                 table(&["No results"], &title, false, false)?;
@@ -287,4 +341,26 @@ fn untrusted_cluster_output() {
     for path in ["a;id", "a b", "../secret", "$(id)"] {
         assert!(run("run", &["--kubeconfig", path, "oc", "contexts"]).is_err());
     }
+}
+
+// Keep unknown formats visible. Deployment rows include READY, UP-TO-DATE and AVAILABLE.
+fn relevant(kind: &str, line: &str) -> bool {
+    let fields: Vec<_> = line.split_whitespace().take(6).collect();
+    match (kind, fields.as_slice()) {
+        ("pods", [_, ready, "Running", restarts, ..]) => {
+            !ready.split_once('/').is_some_and(|(a, b)| a == b) || *restarts != "0"
+        }
+        ("pods", [_, _, "Completed", ..]) => false,
+        ("csrs", _) => line.contains("Pending"),
+        _ => true,
+    }
+}
+
+#[test]
+fn diagnostic_rows() {
+    assert!(!relevant("pods", "api 1/1 Running 0 2h"));
+    assert!(relevant("pods", "api 1/1 Running 3 2h"));
+    assert!(relevant("pods", "api 0/1 CrashLoopBackOff 3 2h"));
+    assert!(relevant("csrs", "example Pending"));
+    assert!(!relevant("csrs", "example Approved,Issued"));
 }
