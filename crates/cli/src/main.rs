@@ -58,6 +58,16 @@ Usage:
 Keys: ctrl+b ? lists every key. ctrl+b q detaches.
 Config: ~/.config/muster/config.toml";
 
+/// Only the release script sets this, so any other build says what it is.
+const BUILD: &str = match option_env!("MUSTER_RELEASE_BUILD") {
+    Some(_) => "",
+    None => " (source build)",
+};
+
+pub fn version() -> String {
+    format!("{}{BUILD}", env!("CARGO_PKG_VERSION"))
+}
+
 fn sock(session: &str) -> Result<PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -359,7 +369,7 @@ fn main() -> ExitCode {
                     _ => Ok(String::new()),
                 }
             }),
-        ["--version" | "-V"] => Ok(format!("muster {}", env!("CARGO_PKG_VERSION"))),
+        ["--version" | "-V"] => Ok(format!("muster {}", version())),
         ["--help" | "-h"] => Ok(HELP.into()),
         _ => Err(format!("unknown arguments\n\n{HELP}")),
     };

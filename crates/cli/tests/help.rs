@@ -41,3 +41,18 @@ fn fr_22_help_is_offline_and_invalid_arguments_fail() {
         assert!(!run(args).status.success(), "{args}");
     }
 }
+
+#[test]
+fn ns_33_a_build_outside_the_release_script_says_so() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_muster"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let expected = match option_env!("MUSTER_RELEASE_BUILD") {
+        Some(_) => format!("muster {version}\n"),
+        None => format!("muster {version} (source build)\n"),
+    };
+    assert_eq!(text, expected);
+}

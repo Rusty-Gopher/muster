@@ -64,6 +64,11 @@ pub fn run(session: &str) -> Report {
         r.fail("running as root; muster refuses to".into());
     }
     let uid = uid.as_raw();
+    r.info(format!(
+        "this program: muster {} at {}",
+        crate::version(),
+        std::env::current_exe().map_or("unknown".into(), |p| p.display().to_string())
+    ));
     let env = |k: &str| {
         std::env::var_os(k)
             .map(PathBuf::from)

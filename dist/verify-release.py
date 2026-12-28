@@ -36,7 +36,8 @@ def build(root):
         raise SystemExit("Review the example inventory for private data before packaging")
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = f"--remap-path-prefix={root}=/build --remap-path-prefix={cargo}=/cargo"
-    env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(root / "target"))
+    env = dict(os.environ, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(root / "target"),
+               MUSTER_RELEASE_BUILD="1")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     log = run(*command, cwd=root, env=env)
     events = map(json.loads, log.splitlines())
