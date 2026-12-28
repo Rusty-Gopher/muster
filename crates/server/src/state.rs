@@ -51,6 +51,8 @@ pub struct PaneRt {
     pub active: bool,
     pub last_output: Instant,
     pub name: Option<String>,
+    /// The last directory seen, for when the process cannot be asked.
+    pub dir: Option<PathBuf>,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -100,13 +102,19 @@ impl PaneRt {
     }
 
     /// Working directory of whatever runs in the foreground (TR-8).
+    /// Reads only `/proc`: looking at the directory itself could wait for a dead mount.
     pub(crate) fn cwd(&self) -> Option<PathBuf> {
-        let front = self.foreground();
-        [front, Some(self.pid)]
+        let link = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/{what}")).ok();
+        let own = link("self", "exe");
+        [self.foreground(), Some(self.pid).filter(|p| *p > 1)]
             .into_iter()
             .flatten()
-            .find_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
-            .filter(|p| p.is_dir())
+            .map(|pid| pid.to_string())
+            // The pane helper has not reached its directory yet.
+            .filter(|pid| own.is_none() || link(pid, "exe") != own)
+            .find_map(|pid| link(&pid, "cwd"))
+            .filter(|p| !p.to_string_lossy().ends_with(" (deleted)"))
+            .or_else(|| self.dir.clone())
     }
 }
 
@@ -1709,7 +1717,16 @@ impl State {
     }
 
     /// What is needed to open the same tabs again: names, directories, hosts (FR-3).
-    pub fn layout_text(&self) -> String {
+    pub fn layout_text(&mut self) -> String {
+        for p in self
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs)
+            .flat_map(|t| &mut t.panes)
+            .filter(|p| p.host.is_none())
+        {
+            p.dir = p.cwd();
+        }
         let mut out = String::new();
         for w in &self.workspaces {
             out.push_str(&format!("[[workspace]]\nname = {}\n", quote(&w.name)));
@@ -2611,6 +2628,7 @@ mod tests {
                 active: false,
                 last_output: Instant::now(),
                 name: None,
+                dir: None,
             },
             rx,
         )

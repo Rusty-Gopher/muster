@@ -43,9 +43,7 @@ pub fn write_tab(t: &Tab, out: &mut String) -> Option<()> {
         }
         if let Some(h) = &p.host {
             out.push_str(&format!("host = {}\n", quote(h)));
-        } else if let Some(dir) = p.cwd()
-            && let Some(path) = dir.to_str()
-        {
+        } else if let Some(path) = p.dir.as_ref().and_then(|d| d.to_str()) {
             out.push_str(&format!("dir = {}\n", quote(path)));
         }
     }

@@ -2858,3 +2858,125 @@ fn ns_27_workspaces_stop_at_the_limit_that_can_be_saved() {
     assert!(ok && text.matches('w').count() >= 32, "{text}");
     assert!(c.kept().is_empty());
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn ns_28_a_dead_mount_stalls_only_its_own_pane() {
+    let d = dir("ns28");
+    write_config(&d, PLAIN);
+    let mount = d.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_muster"))
+        .arg("__server")
+        .env("XDG_RUNTIME_DIR", &d)
+        .env("HOME", &d)
+        .env("XDG_CONFIG_HOME", &d)
+        .env("XDG_STATE_HOME", d.join("state"))
+        .env("MUSTER_TEST_STALL", &mount)
+        .env("SHELL", "/bin/bash")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    while UnixStream::connect(socket_path(&d)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = Server { dir: d, child };
+    let mut a = attach(&s, hello(140, 40));
+    a.wait_for("$");
+    a.keys(&format!("cd '{}'\r", mount.display()));
+    assert_eq!(a.value("pwd"), mount.display().to_string());
+    let start = Instant::now();
+    a.prefix("v");
+    a.prefix("h");
+    for _ in 0..20 {
+        a.prefix("c");
+        a.prefix("1");
+    }
+    assert_eq!(a.value("echo $((40+2))"), "42");
+    a.send(ClientMsg::Resize {
+        cols: 120,
+        rows: 30,
+    });
+    assert_eq!(a.value("stty size").split(' ').next(), Some("29"));
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    // The autosave still records where the stalled panes were meant to be.
+    let layout = s.dir.join("state/muster/default.layout.toml");
+    let wanted = format!("dir = \"{}\"", mount.display());
+    let start = Instant::now();
+    while std::fs::read_to_string(&layout).map_or(0, |t| t.matches(&wanted).count()) != 22 {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    a.prefix("q");
+    assert_eq!(a.wait_end(), ServerMsg::Detached("detached".into()));
+    std::fs::write(s.dir.join("mount-is-back"), "").unwrap();
+    let mut b = attach(&s, hello(140, 40));
+    b.settle();
+    b.prefix("2");
+    b.settle();
+    b.asked = 10;
+    assert_eq!(b.value("pwd"), mount.display().to_string());
+    assert_eq!(b.value("echo [$MUSTER_PANE_DIR]"), "[]");
+}
+
+#[test]
+fn ns_28_a_missing_directory_falls_back_to_home() {
+    let c = Cold::new("ns28-gone");
+    c.write(
+        "state/muster/default.layout.toml",
+        "[[workspace]]\n[[workspace.tab]]\ndir = \"/nonexistent/place\"\n",
+    );
+    let child = spawn(&c.0);
+    while UnixStream::connect(socket_path(&c.0)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = std::mem::ManuallyDrop::new(Server {
+        dir: c.0.clone(),
+        child,
+    });
+    let mut a = attach(&s, hello(100, 30));
+    assert_eq!(a.value("pwd"), c.0.display().to_string());
+}
+
+#[test]
+fn ns_29_a_pane_process_that_hides_or_exits_early_is_refused() {
+    let s = server("ns29");
+    let mut a = attach(&s, hello(100, 30));
+    let script = s.dir.join("poke.py");
+    std::fs::write(
+        &script,
+        r#"import os, socket, struct, sys
+hits = 0
+with open("/proc/self/comm", "wb") as f:
+    f.write(b"\xff) S 1")
+for i in range(300):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(2)
+    pid = os.fork() if i % 2 else 0
+    if pid == 0:
+        s.connect(sys.argv[1])
+        if i % 2:
+            os._exit(0)
+    else:
+        os.waitpid(pid, 0)
+    try:
+        s.sendall(struct.pack("<I", 1) + b"\x07")
+        hits += len(s.recv(64)) > 0
+    except OSError:
+        pass
+    s.close()
+print("hits=%d." % hits)
+"#,
+    )
+    .unwrap();
+    a.keys(&format!(
+        "python3 -I '{}' '{}'\r",
+        script.display(),
+        socket_path(&s.dir).display()
+    ));
+    a.wait_for("hits=0.");
+}

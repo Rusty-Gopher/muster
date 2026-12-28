@@ -222,8 +222,8 @@ fn switch_build(session: &str) -> Result<UnixStream, String> {
     if answer.trim() != "r" {
         return connect();
     }
-    connect()?
-        .write_all(&ClientMsg::KillServer.encode())
+    let mut old = connect()?;
+    old.write_all(&ClientMsg::KillServer.encode())
         .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while UnixStream::connect(&path).is_ok() {
@@ -349,9 +349,15 @@ fn main() -> ExitCode {
         ["kill-server"] => sock(session)
             .and_then(|p| UnixStream::connect(p).map_err(|_| "no server is running".to_string()))
             .and_then(|mut s| {
+                // Stay until the server hangs up: it checks who is asking.
                 s.write_all(&ClientMsg::KillServer.encode())
-                    .map(|_| String::new())
-                    .map_err(|e| e.to_string())
+                    .and_then(|_| s.set_read_timeout(Some(Duration::from_secs(3))))
+                    .map_err(|e| e.to_string())?;
+                let _ = std::io::Read::read(&mut s, &mut [0]);
+                match sock(session).map(UnixStream::connect) {
+                    Ok(Ok(_)) => Err(no_answer()),
+                    _ => Ok(String::new()),
+                }
             }),
         ["--version" | "-V"] => Ok(format!("muster {}", env!("CARGO_PKG_VERSION"))),
         ["--help" | "-h"] => Ok(HELP.into()),

@@ -149,6 +149,28 @@ pub fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }
 
+/// Where the pane helper should start its program; removed before the program sees it.
+const PANE_DIR: &str = "MUSTER_PANE_DIR";
+
+fn enter_dir() {
+    let wanted = std::env::var_os(PANE_DIR);
+    // Test builds only: stands in for a mount that has stopped answering.
+    #[cfg(debug_assertions)]
+    if wanted.is_some() && wanted == std::env::var_os("MUSTER_TEST_STALL") {
+        while !Path::new(&std::env::var_os("HOME").unwrap_or_default())
+            .join("mount-is-back")
+            .exists()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    for dir in [wanted, std::env::var_os("HOME")].into_iter().flatten() {
+        if std::env::set_current_dir(dir).is_ok() {
+            return;
+        }
+    }
+}
+
 /// Runs in the pane process: takes the terminal, then becomes the login shell or the given program.
 pub fn pane_helper(shell: Option<&str>, program: &[&str]) -> io::Error {
     // Keep only the terminal when the pane becomes a shell or command.
@@ -159,15 +181,21 @@ pub fn pane_helper(shell: Option<&str>, program: &[&str]) -> io::Error {
     if let Err(e) = rustix::process::ioctl_tiocsctty(io::stdin()) {
         return e.into();
     }
+    enter_dir();
     match (shell, program.split_first()) {
         (Some(shell), _) => {
             let name = Path::new(shell)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("sh");
-            Command::new(shell).arg0(format!("-{name}")).exec()
+            Command::new(shell)
+                .arg0(format!("-{name}"))
+                .env_remove(PANE_DIR)
+                .exec()
         }
-        (None, Some((program, args))) => Command::new(program).args(args).exec(),
+        (None, Some((program, args))) => {
+            Command::new(program).args(args).env_remove(PANE_DIR).exec()
+        }
         (None, None) => io::Error::other("nothing to run"),
     }
 }
@@ -211,40 +239,55 @@ pub fn peer_allowed(peer_uid: u32, own_uid: u32) -> bool {
 
 // Linux stat fields relative to state (field 3). The process name can contain ')'.
 fn usage(pid: u32) -> Option<String> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let fields = stat
-        .rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .collect::<Vec<_>>();
+    let stat = stat_after_name(pid)?;
+    let fields = stat.split_whitespace().collect::<Vec<_>>();
     let n = |i: usize| fields.get(i)?.parse::<u64>().ok();
     let cpu = (n(11)? + n(12)?) as f64 / rustix::param::clock_ticks_per_second() as f64;
     let rss = n(21)? * rustix::param::page_size() as u64 / 1048576;
     Some(format!("PID {pid}   CPU {cpu:.2}s   RSS {rss} MiB"))
 }
 
+fn stat_after_name(pid: u32) -> Option<String> {
+    after_name(&fs::read(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// A process picks its own name, which may hold `)` or bytes that are not UTF-8.
+fn after_name(stat: &[u8]) -> Option<String> {
+    let end = stat.iter().rposition(|b| *b == b')')?;
+    String::from_utf8(stat[end + 1..].to_vec()).ok()
+}
+
 fn parent_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?
-        .1
+    stat_after_name(pid)?
         .split_whitespace()
         .nth(1)?
         .parse()
         .ok()
 }
 
-/// True when `pid` was started, however indirectly, by `ancestor` (SR-3). An accident guard only.
-pub fn descends_from(mut pid: u32, ancestor: u32) -> bool {
+/// Whether `pid` was started, however indirectly, by `ancestor` (SR-3). An accident guard only.
+/// `None` when the chain cannot be followed; the caller must then refuse.
+pub fn descends_from(pid: u32, ancestor: u32) -> Option<bool> {
+    // An ancestor may exit during the walk; its children then have a new parent.
+    if let Some(known) = (0..3).find_map(|_| walk(pid, ancestor, parent_of)) {
+        return Some(known);
+    }
+    // With hidepid, processes of other users, such as a login daemon, are never visible.
+    let hidden = parent_of(1).is_none();
+    (hidden && pid != 0 && parent_of(pid).is_some()).then_some(false)
+}
+
+fn walk(mut pid: u32, ancestor: u32, parent: impl Fn(u32) -> Option<u32>) -> Option<bool> {
     for _ in 0..64 {
         if pid == ancestor {
-            return true;
+            return Some(true);
         }
-        match parent_of(pid) {
-            Some(p) if p > 0 => pid = p,
-            _ => return false,
+        match parent(pid)? {
+            0 => return Some(false),
+            p => pid = p,
         }
     }
-    true
+    None
 }
 
 /// Pane shells by pid, with the flag that says the pid is still theirs.
@@ -652,7 +695,7 @@ pub fn run(session: &str) -> Result<(), String> {
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let text = {
-                    let g = sh.lock();
+                    let mut g = sh.lock();
                     if g.hold_layout {
                         continue;
                     }
@@ -683,7 +726,7 @@ pub fn run(session: &str) -> Result<(), String> {
         let allowed = rustix::net::sockopt::socket_peercred(&stream)
             .map(|c| {
                 peer_allowed(c.uid.as_raw(), uid.as_raw())
-                    && !descends_from(c.pid.as_raw_nonzero().get() as u32, own_pid)
+                    && descends_from(c.pid.as_raw_nonzero().get() as u32, own_pid) == Some(false)
             })
             .unwrap_or(false);
         if !allowed || sh.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
@@ -724,6 +767,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             active: false,
             last_output: Instant::now(),
             name: None,
+            dir: None,
         });
     }
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
@@ -785,15 +829,15 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     cmd.env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("MUSTER", "1");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(dir) = launch
+    // The pane process goes there itself: a dead mount must stall that pane, not the server.
+    let dir = launch
         .cwd
         .clone()
-        .filter(|p| p.is_dir())
-        .or(home.filter(|p| p.is_dir()))
-    {
-        cmd.current_dir(dir);
-    }
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    match &dir {
+        Some(dir) => cmd.env(PANE_DIR, dir),
+        None => cmd.env_remove(PANE_DIR),
+    };
     // Held across the spawn so the reaper cannot collect the shell before it is registered.
     let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
     let child = cmd
@@ -899,6 +943,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
         active: false,
         last_output: Instant::now(),
         name: None,
+        dir,
     })
 }
 
@@ -1444,14 +1489,28 @@ mod tests {
         )
         .unwrap();
         let grandchild: u32 = line.trim().parse().unwrap();
-        assert!(descends_from(child.id(), me));
-        assert!(descends_from(grandchild, me));
-        assert!(descends_from(me, me));
-        assert!(!descends_from(1, me));
-        assert!(!descends_from(me, child.id()));
-        assert!(!descends_from(u32::MAX - 1, me));
+        assert_eq!(descends_from(child.id(), me), Some(true));
+        assert_eq!(descends_from(grandchild, me), Some(true));
+        assert_eq!(descends_from(me, me), Some(true));
+        assert_eq!(descends_from(1, me), Some(false));
+        assert_eq!(descends_from(me, child.id()), Some(false));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn ns_29_an_unknown_ancestry_is_not_an_unrelated_one() {
+        let me = std::process::id();
+        assert_eq!(descends_from(u32::MAX - 1, me), None);
+        let mut gone = std::process::Command::new("/bin/true").spawn().unwrap();
+        gone.wait().unwrap();
+        assert_eq!(descends_from(gone.id(), me), None);
+        assert_eq!(walk(9, 5, |p| (p != 7).then_some(p - 1)), None);
+        assert_eq!(walk(9, 5, |p| Some(p - 1)), Some(true));
+        assert_eq!(walk(4, 5, |p| Some(p - 1)), Some(false));
+        assert_eq!(walk(9, 5, |p| Some(p + 1)), None);
+        assert_eq!(after_name(b"7 (a) \xff) S 3 1").unwrap().trim(), "S 3 1");
+        assert_eq!(after_name(b"garbage"), None);
     }
 
     #[test]
