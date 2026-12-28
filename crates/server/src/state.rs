@@ -2341,6 +2341,7 @@ impl State {
                     "/proc/self/exe".into(),
                     "__fleet_review".into(),
                     id.to_owned(),
+                    crate::inventory::stamp(&self.config.inventory, id),
                 ];
                 if self.workspaces[self.ws].tabs.len() >= MAX_TABS {
                     self.message = Some("workspace tab limit reached".into());

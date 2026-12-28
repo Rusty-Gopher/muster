@@ -806,8 +806,9 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             }
             .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
             cmd.arg("__pane").arg("exec");
-            if st.config.ssh.is_none() && st.config.inventory.contains_key(host) {
-                cmd.args(["/proc/self/exe", "__connect", host]);
+            if st.config.inventory.contains_key(host) {
+                let stamp = inventory::stamp(&st.config.inventory, host);
+                cmd.args(["/proc/self/exe", "__connect", host, &stamp]);
             }
             cmd.args(args);
         }
@@ -1199,6 +1200,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             g.dirty = true;
             fx
         };
+        let more = !effects.is_empty();
         for e in effects {
             match e {
                 Effect::Detach => {
@@ -1281,6 +1283,10 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                     g.full = true;
                 }
             }
+        }
+        if more {
+            // A frame may have been drawn since the effects began.
+            sh.lock().dirty = true;
         }
         sh.wake.notify_all();
     }

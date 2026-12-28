@@ -28,9 +28,26 @@ fn prompt(label: &str) -> Result<String, String> {
     Ok(line.trim().into())
 }
 
-pub fn menu(id: &str) -> Result<String, String> {
+const STALE: &str =
+    "the inventory changed since it was loaded, press Ctrl+B then R and choose the host again";
+
+/// The file must still say what the server showed when the user chose (NS-31).
+fn unchanged(id: &str, stamp: &str) -> Result<inventory::Inventory, String> {
+    let now = inventory::load().map_err(|e| format!("{e}\n{STALE}"))?;
+    if inventory::stamp(&now, id) != stamp {
+        return Err(STALE.into());
+    }
+    Ok(now)
+}
+
+pub fn menu(id: &str, stamp: &str) -> Result<String, String> {
     if !inventory::qualified(id) && !muster_proto::valid_name(id) {
         return Err("invalid inventory target".into());
+    }
+    if let Err(e) = unchanged(id, stamp) {
+        println!("{e}");
+        prompt("Enter to close")?;
+        return Ok(String::new());
     }
     let action = match prompt(&format!(
         "{id} · [h] SSH health   [k] Review host keys   Enter cancels"
@@ -41,22 +58,23 @@ pub fn menu(id: &str) -> Result<String, String> {
         "k" => "keys",
         _ => return Ok(String::new()),
     };
-    if let Err(e) = fleet(action, id, false) {
+    if let Err(e) = unchanged(id, stamp).and_then(|hosts| check(&hosts, action, id, false)) {
         println!("{e}")
     }
     prompt("Enter to close")?;
     Ok(String::new())
 }
 
-// Only wrap inventory connections using system OpenSSH. A failed
-// connection is an invitation to review, never proof that the key changed.
-pub fn connect(id: &str, argv: &[&str]) -> Result<String, String> {
-    let machine = inventory::load()?
-        .remove(id)
-        .ok_or("inventory changed, reload it")?;
-    let expected = machine.command(&None).ok_or("missing ssh")?;
-    if argv != expected {
-        return Err("inventory changed, reload it".into());
+// Review is offered for system OpenSSH only. A failed connection is
+// an invitation to review, never proof that the key changed.
+pub fn connect(id: &str, stamp: &str, argv: &[&str]) -> Result<String, String> {
+    let machine = unchanged(id, stamp)?.remove(id).ok_or(STALE)?;
+    let program = argv.first().ok_or("missing ssh")?.to_string();
+    if machine.command(&Some(program)).ok_or(STALE)? != argv {
+        return Err(STALE.into());
+    }
+    if machine.command(&None).is_none_or(|system| system != argv) {
+        return Err(Command::new(argv[0]).args(&argv[1..]).exec().to_string());
     }
     let status = Command::new(argv[0])
         .args(&argv[1..])
@@ -81,7 +99,15 @@ pub fn connect(id: &str, argv: &[&str]) -> Result<String, String> {
 }
 
 pub fn fleet(action: &str, id: &str, check_only: bool) -> Result<String, String> {
-    let hosts = inventory::load()?;
+    check(&inventory::load()?, action, id, check_only)
+}
+
+fn check(
+    hosts: &inventory::Inventory,
+    action: &str,
+    id: &str,
+    check_only: bool,
+) -> Result<String, String> {
     let mut count = 0;
     let mut failed = 0;
     for (name, m) in hosts
@@ -109,14 +135,18 @@ pub fn fleet(action: &str, id: &str, check_only: bool) -> Result<String, String>
     Ok(String::new())
 }
 
-fn health(m: &Machine) -> Result<(bool, &'static str), String> {
-    let cmd = m.command(&None).ok_or("missing ssh")?;
-    let mut child = Command::new("/usr/bin/timeout")
-        .args([
-            "-k",
-            "1",
-            "8",
-            &cmd[0],
+/// A connection that can only read: strict, silent and without fallback on every hop.
+pub struct ReadOnly {
+    pub argv: Vec<String>,
+    // The gateway's own ssh reads its settings from here until it has connected.
+    _config: fs::File,
+}
+
+pub fn read_only(m: &Machine) -> Result<ReadOnly, String> {
+    let mut argv = m.command(&None).ok_or("missing ssh")?;
+    argv.splice(
+        1..1,
+        [
             "-T",
             "-S",
             "none",
@@ -127,8 +157,20 @@ fn health(m: &Machine) -> Result<(bool, &'static str), String> {
             "-oForwardAgent=no",
             "-oClearAllForwardings=yes",
             "-oPermitLocalCommand=no",
-        ])
-        .args(&cmd[1..])
+            "-oRemoteCommand=none",
+        ]
+        .map(String::from),
+    );
+    let _config = overlay(&mut argv)?;
+    Ok(ReadOnly { argv, _config })
+}
+
+fn health(m: &Machine) -> Result<(bool, String), String> {
+    let route = read_only(m)?;
+    // In the foreground, so Ctrl+C also reaches the connection.
+    let mut child = Command::new("/usr/bin/timeout")
+        .args(["--foreground", "-k", "1", "8"])
+        .args(&route.argv)
         .arg("true")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
@@ -147,21 +189,37 @@ fn health(m: &Machine) -> Result<(bool, &'static str), String> {
     let status = child.wait().map_err(|e| e.to_string())?;
     Ok((
         status.success(),
-        classify(status.success(), &String::from_utf8_lossy(&bytes)),
+        explain(m, status.code(), &String::from_utf8_lossy(&bytes)),
     ))
 }
 
-fn classify(ok: bool, msg: &str) -> &'static str {
-    if ok {
-        "Connected"
-    } else if msg.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-        "Host key changed"
-    } else if msg.contains("Host key verification failed") {
-        "Untrusted host key"
-    } else if msg.contains("Permission denied") {
-        "Authentication failed"
+/// Names the cause only where OpenSSH states it. The text is a hint, never a reason to change trust.
+pub fn explain(m: &Machine, code: Option<i32>, msg: &str) -> String {
+    let said = |parts: &[&str]| parts.iter().any(|p| msg.contains(p));
+    let cause = match code {
+        Some(0) => return "Connected".into(),
+        Some(124 | 137) | None => "Timed out",
+        Some(255) if said(&["REMOTE HOST IDENTIFICATION HAS CHANGED"]) => "Host key changed",
+        Some(255) if said(&["Host key verification failed"]) => "Untrusted host key",
+        Some(255) if said(&["Permission denied ("]) => "Authentication failed",
+        Some(255) if said(&["Could not resolve hostname"]) => "Unknown host name",
+        Some(255)
+            if said(&[
+                "Connection refused",
+                "Connection timed out",
+                "No route to host",
+                "Network is unreachable",
+            ]) =>
+        {
+            "Unreachable"
+        }
+        Some(255) => "SSH failed, cause unknown",
+        Some(_) => return "Connected, but the remote command failed".into(),
+    };
+    if m.jump.is_empty() || m.jump == "none" {
+        cause.into()
     } else {
-        "SSH unavailable or command failed"
+        format!("{cause} (gateway {} or host)", m.jump)
     }
 }
 
@@ -340,11 +398,15 @@ fn fingerprint(kind: &str, blob: &str) -> Result<String, String> {
 // destination's -o options. Keep the overlay alive through the handshake
 // without writing configuration or copying identity material to disk.
 fn review_config(cmd: &mut Vec<String>) -> Result<Option<fs::File>, String> {
-    use rustix::fs::{MemfdFlags, memfd_create};
-    use std::os::fd::AsRawFd;
     if cmd.get(1).map(String::as_str) != Some("-J") || cmd.get(2).is_some_and(|j| j == "none") {
         return Ok(None);
     }
+    overlay(cmd).map(Some)
+}
+
+fn overlay(cmd: &mut Vec<String>) -> Result<fs::File, String> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::os::fd::AsRawFd;
     let mut config = fs::File::from(
         memfd_create("muster-review", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?,
     );
@@ -365,7 +427,7 @@ Host *
         .map_err(|e| e.to_string())?;
     let path = format!("/proc/{}/fd/{}", std::process::id(), config.as_raw_fd());
     cmd.splice(1..1, ["-F".to_string(), path]);
-    Ok(Some(config))
+    Ok(config)
 }
 
 fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
@@ -504,7 +566,7 @@ fn save(path: &Path, original: &str, updated: &str) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .as_nanos();
     let backup = dir.join(format!("known_hosts.muster-{stamp}.bak"));
-    let tmp = dir.join(".known_hosts.muster-new");
+    let tmp = dir.join(format!(".known_hosts.muster-{stamp}"));
     let create = |p: &Path| {
         fs::OpenOptions::new()
             .create_new(true)
@@ -548,14 +610,6 @@ mod tests {
         assert!(rotate("unrelated", &rows, "new").is_err());
         assert!(rotate("old\nold\n", &["old"], "new").is_err());
         assert!(fingerprint("ssh-ed25519", "invalid").is_err());
-        assert_eq!(
-            classify(false, "Permission denied"),
-            "Authentication failed"
-        );
-        assert_eq!(
-            classify(false, "REMOTE HOST IDENTIFICATION HAS CHANGED"),
-            "Host key changed"
-        );
     }
     #[test]
     fn backup_and_stale_review() {
@@ -667,6 +721,81 @@ mod route_tests {
         }
         let mut direct = vec!["ssh".into(), "-J".into(), "none".into()];
         assert!(review_config(&mut direct).unwrap().is_none());
+    }
+
+    #[test]
+    fn ns_30_reads_are_strict_on_both_hops() {
+        let inv = inventory::parse(SAMPLE).unwrap();
+        for jump in ["gateway.example.invalid", "none", ""] {
+            let mut m = inv["demo-lab/master-0"].clone();
+            m.jump = jump.into();
+            let route = read_only(&m).unwrap();
+            assert_eq!(route.argv[1], "-F");
+            let gateway = fs::read_to_string(&route.argv[2]).unwrap();
+            assert!(gateway.starts_with("Host *\n  StrictHostKeyChecking yes\n"));
+            let args = route.argv[3..].join(" ");
+            for option in [
+                "StrictHostKeyChecking=yes",
+                "UpdateHostKeys=no",
+                "BatchMode=yes",
+            ] {
+                assert!(args.contains(option));
+            }
+            let plain = m.command(&None).unwrap();
+            assert!(route.argv.ends_with(&plain[1..]));
+            let path = route.argv[2].clone();
+            drop(route);
+            assert!(fs::read_to_string(path).is_err());
+        }
+    }
+
+    #[test]
+    fn ns_30_causes_are_named_only_when_stated() {
+        let inv = inventory::parse(SAMPLE).unwrap();
+        let mut m = inv["demo-lab/master-0"].clone();
+        m.jump = "none".into();
+        for (code, text, want) in [
+            (Some(0), "Permission denied (x)", "Connected"),
+            (
+                Some(1),
+                "Host key verification failed.",
+                "Connected, but the remote command failed",
+            ),
+            (Some(124), "", "Timed out"),
+            (
+                Some(255),
+                "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.",
+                "Host key changed",
+            ),
+            (
+                Some(255),
+                "Host key verification failed.",
+                "Untrusted host key",
+            ),
+            (
+                Some(255),
+                "a@b: Permission denied (publickey).",
+                "Authentication failed",
+            ),
+            (
+                Some(255),
+                "connect to host b port 22: Connection refused",
+                "Unreachable",
+            ),
+            (
+                Some(255),
+                "ssh: Could not resolve hostname b",
+                "Unknown host name",
+            ),
+            (Some(255), "something else", "SSH failed, cause unknown"),
+        ] {
+            assert_eq!(explain(&m, code, text), want);
+        }
+        m.jump = "gw".into();
+        assert_eq!(
+            explain(&m, Some(255), "Connection refused"),
+            "Unreachable (gateway gw or host)"
+        );
     }
 
     #[test]

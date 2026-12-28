@@ -64,6 +64,16 @@ pub fn browse(rows: &[&str], review: bool) -> Result<Option<usize>, String> {
     table(rows, title, !review, review)
 }
 
+/// ssh reads its settings through this process, which must be open to it between views.
+struct Soften;
+
+impl Drop for Soften {
+    fn drop(&mut self) {
+        use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+        let _ = set_dumpable_behavior(DumpableBehavior::Dumpable);
+    }
+}
+
 /// The title and rows are display data. Selection only returns an index.
 pub fn table(
     rows: &[&str],
@@ -78,6 +88,7 @@ pub fn table(
         return Err("Interactive view needs a terminal".into());
     }
     harden().map_err(|e| e.to_string())?;
+    let _soften = Soften;
     let saved = tcgetattr(stdin()).map_err(|e| e.to_string())?;
     let mut raw = saved.clone();
     raw.make_raw();

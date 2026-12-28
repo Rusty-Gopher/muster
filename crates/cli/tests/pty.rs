@@ -2980,3 +2980,100 @@ print("hits=%d." % hits)
     ));
     a.wait_for("hits=0.");
 }
+
+#[test]
+fn ns_30_a_refused_gateway_is_never_bypassed() {
+    let d = dir("ns30");
+    write_config(&d, PLAIN);
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    std::fs::write(
+        d.join("muster/inventory.yaml"),
+        format!(
+            "version: 1\nclusters:\n  lab:\n    hosts:\n      app:\n        machine: a\n        role: worker\n        address: 127.0.0.1\n        port: {}\n        jump_host: 127.0.0.1:1\n",
+            target.local_addr().unwrap().port()
+        ),
+    )
+    .unwrap();
+    for args in [
+        &["fleet", "health", "lab"][..],
+        &[
+            "kube", "run", "--via", "lab/app", "oc", "demo", "apps", "pods",
+        ],
+    ] {
+        let (ok, out) = muster(&d, args);
+        assert!(
+            !ok && out.contains("Unreachable (gateway 127.0.0.1:1 or host)"),
+            "{out}"
+        );
+    }
+    assert!(
+        target.accept().is_err(),
+        "the target was contacted directly"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn ns_31_an_edited_inventory_starts_nothing_until_it_is_reloaded() {
+    let c = Cold::new("ns31");
+    let sample = include_str!("../../../examples/inventory.example.yaml");
+    let child = spawn(&c.0);
+    while UnixStream::connect(socket_path(&c.0)).is_err() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = std::mem::ManuallyDrop::new(Server {
+        dir: c.0.clone(),
+        child,
+    });
+    let mut a = attach(&s, hello(140, 40));
+    a.prefix("b");
+    a.wait_for("demo-lab");
+    let row = |a: &Client, name: &str| a.screen.iter().position(|l| l.contains(name)).unwrap() + 1;
+    let edits = [
+        sample.replace("gateway.example.invalid", "other.example.invalid"),
+        sample.replace("user: admin", "user: root"),
+        sample.replace("environment: ", "environment: x"),
+        sample.replace("master-2:", "master-9:"),
+        "broken".to_string(),
+    ];
+    for (i, text) in edits.iter().enumerate() {
+        assert_ne!(text, sample);
+        c.write("muster/inventory.yaml", text);
+        if i % 2 == 0 {
+            // A rejected reload keeps the old list on screen and must change nothing.
+            if text == "broken" {
+                a.prefix("R");
+                a.wait_bar("inventory.yaml");
+            }
+        }
+        let y = row(&a, "demo-lab");
+        a.keys(&format!("\x1b[<2;4;{y}M\x1b[<2;4;{y}m"));
+        a.wait_for("the inventory changed since it was loaded");
+        assert!(!a.text().contains("Review host keys"));
+        a.keys("\r");
+        a.settle();
+    }
+    c.write(
+        "muster/inventory.yaml",
+        &sample.replace("gateway.example.invalid", "other.example.invalid"),
+    );
+    a.prefix("s");
+    a.wait_for("ssh to:");
+    a.keys("rack-a02\r");
+    a.wait_for("the inventory changed since it was loaded");
+    assert!(!c.0.join("ssh-args").exists());
+    a.prefix("X");
+    a.settle();
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("s");
+    a.wait_for("ssh to:");
+    a.keys("rack-a02\r");
+    a.wait_for("FAKE-SSH");
+    assert!(
+        std::fs::read_to_string(c.0.join("ssh-args"))
+            .unwrap()
+            .contains("-J other.example.invalid")
+    );
+}

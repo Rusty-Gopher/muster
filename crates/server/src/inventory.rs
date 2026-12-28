@@ -37,6 +37,17 @@ pub fn load() -> Result<Inventory, String> {
     };
     parse(&text)
 }
+/// Changes when anything about the host, or about any host of the cluster, changes.
+pub fn stamp(inventory: &Inventory, id: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    for (name, m) in inventory {
+        if name == id || m.cluster == id {
+            format!("{name} {m:?}").hash(&mut hash);
+        }
+    }
+    format!("{:016x}", hash.finish())
+}
 pub fn qualified(s: &str) -> bool {
     s.split_once('/')
         .is_some_and(|(c, n)| valid_name(c) && valid_name(n))

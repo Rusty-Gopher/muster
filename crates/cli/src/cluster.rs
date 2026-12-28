@@ -1,6 +1,8 @@
 //! Interactive, explicitly requested reads. Nothing in the server calls this module.
 use crate::kube::plan;
+use crate::trust::{ReadOnly, explain, read_only};
 use muster_client::view::table;
+use muster_server::inventory::Machine;
 use std::io::{BufRead, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -11,6 +13,12 @@ struct Target<'a> {
     client: &'a str,
     via: Option<&'a str>,
     config: Option<&'a str>,
+}
+
+/// Keep it until the command has ended: the route's settings live as long as it does.
+struct Query {
+    argv: Vec<String>,
+    route: Option<(ReadOnly, Machine)>,
 }
 
 fn executable(client: &str) -> Result<PathBuf, String> {
@@ -36,7 +44,7 @@ fn clean(bytes: &[u8]) -> String {
 }
 
 impl Target<'_> {
-    fn command(&self, args: &[&str]) -> Result<Vec<String>, String> {
+    fn command(&self, args: &[&str]) -> Result<Query, String> {
         let mut query = vec![self.client];
         query.extend_from_slice(args);
         let mut cmd = plan(&query)?;
@@ -58,20 +66,6 @@ impl Target<'_> {
             }
             let inventory = muster_server::inventory::load()?;
             let host = inventory.get(id).ok_or("unknown inventory host")?;
-            let mut ssh = host.command(&None).ok_or("missing ssh")?;
-            ssh.splice(
-                1..1,
-                [
-                    "-T",
-                    "-oBatchMode=yes",
-                    "-oStrictHostKeyChecking=yes",
-                    "-oUpdateHostKeys=no",
-                    "-oForwardAgent=no",
-                    "-oClearAllForwardings=yes",
-                    "-oConnectTimeout=6",
-                ]
-                .map(String::from),
-            );
             // OpenSSH joins remote arguments. Every word must be shell inert.
             if !cmd.iter().all(|s| {
                 s.bytes()
@@ -79,14 +73,21 @@ impl Target<'_> {
             }) {
                 return Err("unsafe remote argument".into());
             }
-            ssh.extend(cmd);
-            Ok(ssh)
+            let mut route = read_only(host)?;
+            route.argv.extend(cmd);
+            Ok(Query {
+                argv: route.argv.clone(),
+                route: Some((route, host.clone())),
+            })
         } else {
             cmd[0] = executable(self.client)?
                 .to_str()
                 .ok_or("invalid client path")?
                 .to_owned();
-            Ok(cmd)
+            Ok(Query {
+                argv: cmd,
+                route: None,
+            })
         }
     }
 
@@ -141,15 +142,28 @@ impl Target<'_> {
     }
 
     fn snapshot(&self, args: &[&str]) -> Result<String, String> {
-        let cmd = self.command(args)?;
+        let query = self.command(args)?;
         let mut child = Command::new("/usr/bin/timeout")
-            .args(["-k", "2", "20"])
-            .args(cmd)
+            .args(["--foreground", "-k", "2", "20"])
+            .args(&query.argv)
+            .env("LC_ALL", "C")
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(if query.route.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start cluster query: {e}"))?;
+        // Read only to name an SSH failure; the text itself is never shown.
+        let said = child.stderr.take().map(|pipe| {
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                let _ = pipe.take(16384).read_to_end(&mut text);
+                text
+            })
+        });
         let mut data = Vec::new();
         let result = child
             .stdout
@@ -162,6 +176,15 @@ impl Target<'_> {
             return Err("result exceeds 1 MiB, narrow the request".into());
         }
         result.map_err(|_| "could not read query output")?;
+        let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
+        if let (Some((_, host)), Some(255)) = (&query.route, status.code()) {
+            return Err(format!(
+                "no connection to {}/{}: {}",
+                host.cluster,
+                host.name,
+                explain(host, status.code(), &String::from_utf8_lossy(&said))
+            ));
+        }
         if !status.success() {
             return Err(format!(
                 "cluster query failed ({status}). Check context, access and client availability"
@@ -171,7 +194,7 @@ impl Target<'_> {
     }
 
     fn forward(&self, args: &[&str]) -> Result<String, String> {
-        let cmd = self.command(args)?;
+        let cmd = self.command(args)?.argv;
         let [context, ns, "forward", pod, ports] = args else {
             return Err("expected forward POD LOCAL:REMOTE".into());
         };
@@ -194,9 +217,9 @@ impl Target<'_> {
     }
 
     fn follow(&self, args: &[&str]) -> Result<String, String> {
-        let cmd = self.command(args)?;
-        let mut child = Command::new(&cmd[0])
-            .args(&cmd[1..])
+        let query = self.command(args)?;
+        let mut child = Command::new(&query.argv[0])
+            .args(&query.argv[1..])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
