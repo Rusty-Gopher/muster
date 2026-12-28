@@ -1,5 +1,6 @@
 //! Interactive, explicitly requested reads. Nothing in the server calls this module.
-use crate::kube::plan;
+use crate::kube::{diagnosis, plan};
+use crate::monitor::{Rollout, replicas};
 use crate::trust::{ReadOnly, explain, read_only};
 use muster_client::view::table;
 use muster_server::inventory::Machine;
@@ -9,6 +10,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const LIMIT: u64 = 1024 * 1024;
+/// Rows shown for each kind of resource in a report.
+const SHOWN: usize = 50;
 struct Target<'a> {
     client: &'a str,
     via: Option<&'a str>,
@@ -97,19 +100,9 @@ impl Target<'_> {
         };
         let mut report = String::new();
         let mut failures = 0;
-        for kind in [
-            "nodes",
-            "pods",
-            "deployments",
-            "warnings",
-            "csrs",
-            "operators",
-        ] {
-            if kind == "operators" && self.client != "oc" {
-                continue;
-            }
+        for kind in diagnosis(self.client) {
             report.push_str(&format!("\n-- {kind} --\n"));
-            let query = [*ctx, *ns, kind];
+            let query = [*ctx, *ns, *kind];
             let data = match self.snapshot(&query) {
                 Ok(data) => data,
                 Err(e) => {
@@ -118,20 +111,7 @@ impl Target<'_> {
                     continue;
                 }
             };
-            let mut rows = data.lines().filter(|line| !line.trim().is_empty());
-            if let Some(header) = rows.next() {
-                report.push_str(header);
-                report.push('\n');
-            }
-            let mut count = 0;
-            for row in rows.filter(|line| relevant(kind, line)) {
-                if count < 50 {
-                    report.push_str(row);
-                    report.push('\n');
-                }
-                count += 1;
-            }
-            report.push_str(&format!("{count} matching rows (up to 50 shown)\n"));
+            report.push_str(&section(kind, &data));
         }
         if failures > 0 {
             return Err(format!(
@@ -296,16 +276,17 @@ impl Target<'_> {
         while let Some(i) = table(&actions, &title, true, false)? {
             let mut args = vec![ctx, ns];
             args.extend(actions[i].split_whitespace());
-            let data = match self.read(&args) {
-                Err(e) if actions[i] == "diagnose" => e,
-                result => result?,
+            // A failed read is shown; the picker stays open for another try.
+            let (data, failed) = match self.read(&args) {
+                Ok(data) => (data, false),
+                Err(e) => (e, true),
             };
             let rows: Vec<_> = data.lines().collect();
             if rows.is_empty() {
                 table(&["No results"], &title, false, false)?;
                 continue;
             }
-            if i != 0 || rows.len() < 2 {
+            if i != 0 || failed || rows.len() < 2 {
                 table(&rows, &format!("{} · {title}", actions[i]), false, false)?;
                 continue;
             }
@@ -366,24 +347,109 @@ fn untrusted_cluster_output() {
     }
 }
 
-// Keep unknown formats visible. Deployment rows include READY, UP-TO-DATE and AVAILABLE.
-fn relevant(kind: &str, line: &str) -> bool {
-    let fields: Vec<_> = line.split_whitespace().take(6).collect();
+/// How urgent a row is, most urgent first. `None` leaves it out; unknown formats stay visible.
+fn rank(kind: &str, line: &str) -> Option<u8> {
+    let fields: Vec<_> = line.split_whitespace().collect();
     match (kind, fields.as_slice()) {
+        ("nodes", [_, status, ..]) => Some(match status.split_once(',') {
+            _ if *status == "Ready" => 2,
+            Some(("Ready", _)) => 1,
+            _ => 0,
+        }),
+        ("pods", [_, _, "Completed" | "Succeeded", ..]) => None,
         ("pods", [_, ready, "Running", restarts, ..]) => {
-            !ready.split_once('/').is_some_and(|(a, b)| a == b) || *restarts != "0"
+            if !ready.split_once('/').is_some_and(|(a, b)| a == b) {
+                Some(0)
+            } else {
+                (*restarts != "0").then_some(1)
+            }
         }
-        ("pods", [_, _, "Completed", ..]) => false,
-        ("csrs", _) => line.contains("Pending"),
-        _ => true,
+        ("deployments", _) => Some(match replicas(line).map(|r| r.state) {
+            Some(Rollout::Healthy) => 2,
+            Some(Rollout::Updating) => 1,
+            _ => 0,
+        }),
+        ("operators", _) => {
+            let is = |v: &&&str| matches!(**v, "True" | "False" | "Unknown");
+            let flags: Vec<_> = fields.iter().filter(is).take(3).copied().collect();
+            Some(match flags.as_slice() {
+                ["True", "False", "False"] => 2,
+                ["True", "True", "False"] => 1,
+                _ => 0,
+            })
+        }
+        ("csrs", _) => line.contains("Pending").then_some(1),
+        ("warnings", _) => Some(1),
+        _ => Some(0),
     }
 }
 
+/// The header, then the most urgent rows, then what was left out.
+fn section(kind: &str, data: &str) -> String {
+    let mut rows = data.lines().filter(|line| !line.trim().is_empty());
+    let mut out = String::new();
+    if let Some(header) = rows.next() {
+        out.push_str(&format!("{header}\n"));
+    }
+    let mut ranked: Vec<_> = rows
+        .filter_map(|line| Some((rank(kind, line)?, line)))
+        .collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    for (_, line) in ranked.iter().take(SHOWN) {
+        out.push_str(&format!("{line}\n"));
+    }
+    let failing = |rows: &[(u8, &str)]| rows.iter().filter(|(rank, _)| *rank == 0).count();
+    out.push_str(&format!(
+        "{} rows, {} failing",
+        ranked.len(),
+        failing(&ranked)
+    ));
+    if let Some(rest) = ranked.get(SHOWN..).filter(|r| !r.is_empty()) {
+        out.push_str(&format!(
+            ". {} not shown, {} of them failing",
+            rest.len(),
+            failing(rest)
+        ));
+    }
+    out.push('\n');
+    out
+}
+
 #[test]
-fn diagnostic_rows() {
-    assert!(!relevant("pods", "api 1/1 Running 0 2h"));
-    assert!(relevant("pods", "api 1/1 Running 3 2h"));
-    assert!(relevant("pods", "api 0/1 CrashLoopBackOff 3 2h"));
-    assert!(relevant("csrs", "example Pending"));
-    assert!(!relevant("csrs", "example Approved,Issued"));
+fn ns_32_failures_come_before_the_row_limit() {
+    for (kind, line, want) in [
+        ("pods", "api 1/1 Running 0 2h", None),
+        ("pods", "job 0/1 Completed 0 2h", None),
+        ("pods", "api 1/1 Running 3 (5m ago) 2h", Some(1)),
+        ("pods", "api 0/1 Running 0 2h", Some(0)),
+        ("pods", "api 0/1 CrashLoopBackOff 3 2h", Some(0)),
+        ("nodes", "a Ready worker 2d", Some(2)),
+        ("nodes", "a Ready,SchedulingDisabled worker 2d", Some(1)),
+        ("nodes", "a NotReady worker 2d", Some(0)),
+        ("deployments", "api 1/1 0 0 12m", Some(0)),
+        ("deployments", "api 3/3 1 3 12m", Some(1)),
+        ("deployments", "api 0/0 0 0 12m", Some(2)),
+        ("operators", "dns 4.16 True False False 9d", Some(2)),
+        ("operators", "dns True True False 9d", Some(1)),
+        ("operators", "dns 4.16 True False True 9d", Some(0)),
+        ("operators", "dns 4.16 False False False 9d", Some(0)),
+        ("csrs", "example Pending", Some(1)),
+        ("csrs", "example Approved,Issued", None),
+        ("deployments", "something new", Some(0)),
+    ] {
+        assert_eq!(rank(kind, line), want, "{kind}: {line}");
+    }
+    let mut table = "NAME READY UP-TO-DATE AVAILABLE AGE\n".to_string();
+    for i in 0..60 {
+        table.push_str(&format!("ok-{i} 1/1 1 1 1h\n"));
+    }
+    table.push_str("late 1/1 0 0 1h\n");
+    let text = section("deployments", &table);
+    assert_eq!(text.lines().nth(1), Some("late 1/1 0 0 1h"));
+    assert!(
+        text.ends_with("61 rows, 1 failing. 11 not shown, 0 of them failing\n"),
+        "{text}"
+    );
+    let bad = format!("NAME\n{}", "x 0/1 Error 0 1h\n".repeat(70));
+    assert!(section("pods", &bad).contains("20 not shown, 20 of them failing"));
 }

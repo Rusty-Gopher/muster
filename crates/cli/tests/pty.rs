@@ -3077,3 +3077,28 @@ fn ns_31_an_edited_inventory_starts_nothing_until_it_is_reloaded() {
             .contains("-J other.example.invalid")
     );
 }
+
+#[test]
+fn ns_38_the_diagnose_preview_matches_what_runs() {
+    let d = dir("ns38");
+    demo_client(&d);
+    std::fs::copy(d.join(".local/bin/oc"), d.join(".local/bin/kubectl")).unwrap();
+    for (client, count) in [("oc", 6), ("kubectl", 5)] {
+        let log = d.join("queries");
+        let _ = std::fs::remove_file(&log);
+        let (ok, plan) = muster(&d, &["kube", "plan", client, "demo", "apps", "diagnose"]);
+        assert!(ok && !log.exists(), "{plan}");
+        muster(&d, &["kube", "run", client, "demo", "apps", "diagnose"]);
+        let ran = std::fs::read_to_string(&log).unwrap();
+        let ran: Vec<_> = ran.lines().map(|l| format!("{client} {l}")).collect();
+        assert_eq!(plan.lines().collect::<Vec<_>>(), ran);
+        assert_eq!(ran.len(), count);
+        // The stand-in answers some queries only, which must not look like a full report.
+        assert!(
+            ran.iter()
+                .all(|l| l.contains("--context=demo --namespace=apps"))
+        );
+    }
+    assert!(!muster(&d, &["kube", "plan", "oc", "a;b", "apps", "diagnose"]).0);
+    std::fs::remove_dir_all(d).unwrap();
+}

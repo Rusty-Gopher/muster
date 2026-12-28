@@ -307,7 +307,7 @@ fn main() -> ExitCode {
         }
         ["monitor",tail @ ..]=>monitor::stream(tail),
         ["kube",mode@("pick"|"run"),tail @ ..]=>cluster::run(mode,tail),
-        ["kube","plan",tail @ ..]=>kube::plan(tail).map(|v|v.join(" ")),
+        ["kube","plan",tail @ ..]=>kube::preview(tail),
         ["runbook",tail @ ..]=>runbook::run(tail),
         ["fleet",action @ ("health"|"keys"),id]=>trust::fleet(action,id,false),
         ["fleet","keys",id,"--check"]=>trust::fleet("keys",id,true),

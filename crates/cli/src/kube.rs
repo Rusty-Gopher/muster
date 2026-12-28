@@ -8,6 +8,38 @@ fn token(s: &str, extra: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c) || extra.contains(c))
 }
+/// The reads behind `diagnose`, in the order they run.
+pub fn diagnosis(client: &str) -> &'static [&'static str] {
+    const ALL: &[&str] = &[
+        "nodes",
+        "pods",
+        "deployments",
+        "warnings",
+        "csrs",
+        "operators",
+    ];
+    if client == "oc" {
+        ALL
+    } else {
+        &ALL[..ALL.len() - 1]
+    }
+}
+
+/// What `kube plan` prints: the exact commands, without starting any of them.
+pub fn preview(args: &[&str]) -> Result<String, String> {
+    let (client, rest) = match args {
+        [c @ ("oc" | "kubectl"), tail @ ..] => (*c, tail),
+        _ => ("kubectl", args),
+    };
+    let [context, ns, "diagnose"] = rest else {
+        return plan(args).map(|v| v.join(" "));
+    };
+    let lines = diagnosis(client)
+        .iter()
+        .map(|kind| plan(&[client, context, ns, kind]).map(|v| v.join(" ")));
+    Ok(lines.collect::<Result<Vec<_>, _>>()?.join("\n"))
+}
+
 pub fn plan(args: &[&str]) -> Result<Vec<String>, String> {
     let (client, args) = match args {
         [c @ ("oc" | "kubectl"), tail @ ..] => (*c, tail),

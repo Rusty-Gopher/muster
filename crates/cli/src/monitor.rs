@@ -7,6 +7,43 @@ fn ratio(value: &str) -> Option<bool> {
     let (a, b) = value.split_once('/')?;
     Some(a.parse::<u32>().ok()? == b.parse::<u32>().ok()?)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rollout {
+    Healthy,
+    Updating,
+    Unavailable,
+}
+
+pub struct Replicas {
+    pub state: Rollout,
+    detail: String,
+}
+
+/// NAME READY UP-TO-DATE AVAILABLE. Ready replicas can be old ones, or not yet available.
+pub fn replicas(line: &str) -> Option<Replicas> {
+    let mut fields = line.split_whitespace().skip(1);
+    let ready = fields.next()?;
+    let (have, want) = ready.split_once('/')?;
+    let (have, want) = (have.parse::<u32>().ok()?, want.parse::<u32>().ok()?);
+    let mut count = || match fields.next() {
+        None => Some(want),
+        Some(v) => v.parse::<u32>().ok(),
+    };
+    let (updated, available) = (count()?, count()?);
+    let (state, note) = if want == 0 && have == 0 {
+        (Rollout::Healthy, "scaled to zero")
+    } else if have < want || available < want {
+        (Rollout::Unavailable, "unavailable")
+    } else if updated < want || have > want {
+        (Rollout::Updating, "update in progress")
+    } else {
+        (Rollout::Healthy, "ready")
+    };
+    Some(Replicas {
+        state,
+        detail: format!("{ready} {note}  updated {updated}  available {available}"),
+    })
+}
 fn percent(value: &str) -> Option<u32> {
     value.strip_suffix('%')?.parse().ok()
 }
@@ -35,7 +72,10 @@ fn row(kind: &str, line: &str, inventory: &Inventory, cluster: &str) -> Option<(
                 format!("{status} {state}  restarts {restarts}"),
             )
         }
-        "deployments" => (!ratio(status)?, format!("{status} ready")),
+        "deployments" => {
+            let r = replicas(line)?;
+            (r.state != Rollout::Healthy, r.detail)
+        }
         "metrics" => {
             let cpu = fields.next()?;
             let mem = fields.next()?;
@@ -149,4 +189,17 @@ fn readiness_and_usage() {
     assert!(!check("pods", "job 0/1 Completed 0").0);
     assert!(check("metrics", "master-0 250m 10% 12Gi 92%").0);
     assert!(!check("deployments", "api 3/3").0);
+    for (line, warns, note) in [
+        ("api 3/3 3 3 12m", false, "ready"),
+        ("api 1/1 0 0 12m", true, "unavailable"),
+        ("api 3/3 1 3 12m", true, "update in progress"),
+        ("api 3/3 3 2 12m", true, "unavailable"),
+        ("api 0/0 0 0 12m", false, "scaled to zero"),
+        ("api 1/0 0 0 12m", true, "update in progress"),
+        ("api 0/2 2 0 12m", true, "unavailable"),
+    ] {
+        let (warning, text) = check("deployments", line);
+        assert!(warning == warns && text.contains(note), "{line}: {text}");
+    }
+    assert!(row("deployments", "api 1/1 x 1", &inv, "demo-lab").is_none());
 }
