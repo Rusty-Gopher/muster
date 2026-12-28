@@ -3348,6 +3348,165 @@ fn ns_34_two_people_choosing_one_name_do_not_share_it() {
 }
 
 #[test]
+fn ns_35_an_incident_opens_only_what_was_confirmed() {
+    let mut n = Nested::new("ns35");
+    let home = n.outer.dir.clone();
+    let put = |path: PathBuf, text: &str, mode: u32| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for client in ["oc", "kubectl"] {
+        put(
+            home.join(".local/bin").join(client),
+            &format!(
+                "#!/bin/sh\necho \"{client} $*\" >> \"$HOME/queries\"\ncase \"$*\" in\n *nodes*) printf 'worker-1 Ready\\nworker-2 NotReady\\n' ;;\n *) exit 1 ;;\nesac\n"
+            ),
+            0o700,
+        );
+    }
+    let ssh = n.inner.join("fake-ssh");
+    put(
+        ssh.clone(),
+        "#!/bin/sh\necho \"$*\" >> \"$HOME/ssh-args\"\necho FAKE-SSH\nexec /bin/sh\n",
+        0o700,
+    );
+    write_config(&n.inner, &format!("ssh = \"{}\"\n", ssh.display()));
+    let inventory = n.inner.join("muster/inventory.yaml");
+    let sample = include_str!("../../../examples/inventory.example.yaml")
+        .replace("environment: lab", "environment: production");
+    put(inventory.clone(), &sample, 0o600);
+    let quiet = |n: &Nested| {
+        assert!(!home.join("queries").exists() && !home.join("ssh-args").exists());
+        assert!(!n.inner.join("muster/live.sock").exists());
+        let dir = n.inner.join("muster/workspaces");
+        assert!(!dir.exists() || std::fs::read_dir(dir).unwrap().next().is_none());
+    };
+    // Nothing runs without a terminal, with bad values or after "no".
+    let host = "demo-lab/worker-0";
+    for args in [
+        &["incident", "oc", "demo", "apps", host][..],
+        &["incident", "oc", "de;mo", "apps"],
+        &["incident", "oc", "demo", "apps", "demo-lab/none"],
+        &["incident", "oc", "demo", "apps", host, host],
+        &["incident", "--kubeconfig", "here", "oc", "demo", "apps"],
+        &["incident", "oc", "demo"],
+    ] {
+        assert!(!n.cli(args).0, "{args:?}");
+    }
+    let command = format!("clear; m -s live incident oc demo apps {host}\r");
+    n.client.keys(&command);
+    n.client.wait_for("Open it?");
+    let shown = n.client.text();
+    for part in [
+        "PRODUCTION",
+        "192.0.2.14",
+        "gateway.example.invalid",
+        "context demo",
+    ] {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    n.client.keys("\r");
+    n.client.wait_for("nothing was started");
+    quiet(&n);
+    n.client.keys("clear\r");
+    n.client.settle();
+    n.client.keys(&command);
+    n.client.wait_for("Open it?");
+    put(
+        inventory.clone(),
+        &sample.replace("192.0.2.14", "192.0.2.99"),
+        0o600,
+    );
+    n.client.keys("y\r");
+    n.client.wait_for("the inventory changed");
+    quiet(&n);
+    n.client.keys("clear\r");
+    n.client.settle();
+    put(inventory, &sample, 0o600);
+    n.client.keys(&command);
+    n.client.wait_for("Open it?");
+    n.client.keys("y\r");
+    n.client.wait_for("with 2 tabs");
+    let lines = |file: &str, count: usize| {
+        let start = Instant::now();
+        loop {
+            let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+            if text.lines().count() >= count {
+                break text;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "{file}: {text}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut plans = Vec::new();
+    for kind in ["health", "warnings"] {
+        plans.push(
+            n.cli(&["kube", "plan", "oc", "demo", "apps", kind])
+                .1
+                .trim()
+                .to_string(),
+        );
+    }
+    let ran = lines("queries", 2);
+    let mut ran: Vec<_> = ran.lines().collect();
+    ran.sort();
+    plans.sort();
+    assert_eq!(ran, plans);
+    assert!(lines("ssh-args", 1).contains("192.0.2.14"));
+    n.client.keys("clear; m -s live attach\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.keys("\x02\x021");
+    n.client.wait_for("Node health, whole cluster");
+    n.client.wait_for("Not available: cluster query failed");
+    let text = n.client.text();
+    assert!(
+        text.find("worker-2 NotReady") < text.find("worker-1 Ready"),
+        "{text}"
+    );
+    n.client.keys("echo still-a-$((40+2))\r");
+    n.client.wait_for("still-a-42");
+    let layout = n.inner.join("state/muster/live.layout.toml");
+    let start = Instant::now();
+    while !layout.exists() {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let saved = std::fs::read_to_string(&layout).unwrap();
+    assert!(
+        !saved.contains("__snapshot") && !saved.contains("health"),
+        "{saved}"
+    );
+    // After a crash the checks are plain shells and SSH waits.
+    let s = UnixStream::connect(muster_proto::session_socket(&n.inner, "live")).unwrap();
+    let pid = rustix::net::sockopt::socket_peercred(&s).unwrap().pid;
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    n.client.wait_for("lost the connection");
+    n.client.keys("clear; m -s live\r");
+    n.client.wait_for("WORKSPACES");
+    n.client.settle();
+    assert_eq!(lines("queries", 2).lines().count(), 2);
+    assert_eq!(lines("ssh-args", 1).lines().count(), 1);
+    // A file written by hand cannot ask for the same thing.
+    let by_hand = "[incident]\nclient = \"oc\"\ncontext = \"demo\"\nnamespace = \"apps\"\nvia = \"\"\nstamp = \"\"\nkubeconfig = \"\"\nhosts = []\n";
+    put(
+        n.inner.join("muster/workspaces/incident-1.toml"),
+        by_hand,
+        0o600,
+    );
+    let (ok, out) = n.cli(&["open", "incident-1"]);
+    assert!(!ok || out.contains("error"), "{out}");
+    n.detach();
+    n.client
+        .keys("clear; m -s live incident kubectl demo apps\r");
+    n.client.wait_for("Open it?");
+    n.client.keys("y\r");
+    n.client.wait_for("with 1 tabs");
+    let ran = lines("queries", 4);
+    assert_eq!(ran.lines().filter(|l| l.starts_with("kubectl ")).count(), 2);
+}
+
+#[test]
 fn ns_36_health_is_parallel_bounded_and_stops_with_ctrl_c() {
     let s = server("ns36");
     let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

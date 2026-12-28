@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod compose;
 pub mod config;
 pub mod copy;
+pub mod incident;
 pub mod input;
 pub mod inventory;
 pub mod keys;
@@ -602,7 +603,7 @@ fn edit_scrollback(sh: &Arc<Shared>, st: &mut State) -> Result<(), String> {
 
 /// Reads a workspace file. Done before the state lock is taken.
 pub fn preview_workspace(name: &str) -> Result<String, String> {
-    let (title, tabs) = read_workspace(rustix::process::getuid().as_raw(), name)?;
+    let (title, tabs) = read_workspace(rustix::process::getuid().as_raw(), name, None)?;
     let mut out = vec![format!("{title} ({} tabs)", tabs.len())];
     for (i, t) in tabs.iter().enumerate() {
         let panes = t
@@ -632,7 +633,11 @@ pub fn preview_workspace(name: &str) -> Result<String, String> {
     Ok(out.join("\n"))
 }
 
-fn read_workspace(uid: u32, name: &str) -> Result<(String, Vec<config::TabSpec>), String> {
+fn read_workspace(
+    uid: u32,
+    name: &str,
+    peer: Option<u32>,
+) -> Result<(String, Vec<config::TabSpec>), String> {
     if !valid_name(name) {
         return Err("not a workspace name".into());
     }
@@ -641,6 +646,10 @@ fn read_workspace(uid: u32, name: &str) -> Result<(String, Vec<config::TabSpec>)
         .with_file_name("workspaces")
         .join(format!("{name}.toml"));
     let text = config::read_own(&path, uid)?;
+    // Only the process that showed the preview may ask for cluster reads.
+    if peer.is_some_and(|pid| name == format!("incident-{pid}")) {
+        return incident::parse(&text);
+    }
     let (title, tabs) =
         config::parse_workspace(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((title.unwrap_or_else(|| name.to_string()), tabs))
@@ -813,6 +822,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             last_output: Instant::now(),
             name: None,
             dir: None,
+            snapshot: false,
         });
     }
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
@@ -990,6 +1000,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
         last_output: Instant::now(),
         name: None,
         dir,
+        snapshot: false,
     })
 }
 
@@ -1075,7 +1086,9 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
             return;
         }
         Some(ClientMsg::Open { name, env }) => {
-            let spec = read_workspace(sh.uid, &name);
+            let peer = rustix::net::sockopt::socket_peercred(&stream)
+                .map(|c| c.pid.as_raw_nonzero().get() as u32);
+            let spec = read_workspace(sh.uid, &name, peer.ok());
             let uses_inventory = spec.as_ref().is_ok_and(|(_, tabs)| {
                 tabs.iter().any(|t| {
                     let panes = t

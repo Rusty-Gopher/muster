@@ -21,6 +21,7 @@ pub struct TabSpec {
     pub dir: Option<PathBuf>,
     pub host: Option<String>,
     pub(crate) saved: Option<crate::restore::Saved>,
+    pub(crate) read: Option<crate::incident::Read>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -941,13 +942,15 @@ mod tests {
                     name: Some("edit".into()),
                     dir: Some("/srv/api".into()),
                     host: None,
-                    saved: None
+                    saved: None,
+                    read: None,
                 },
                 TabSpec {
                     name: None,
                     dir: None,
                     host: Some("web1".into()),
-                    saved: None
+                    saved: None,
+                    read: None,
                 }
             ]
         );

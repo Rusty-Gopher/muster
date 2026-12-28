@@ -12,15 +12,15 @@ use std::process::{Command, Stdio};
 const LIMIT: u64 = 1024 * 1024;
 /// Rows shown for each kind of resource in a report.
 const SHOWN: usize = 50;
-struct Target<'a> {
-    client: &'a str,
-    via: Option<&'a str>,
-    config: Option<&'a str>,
+pub struct Target<'a> {
+    pub client: &'a str,
+    pub via: Option<&'a str>,
+    pub config: Option<&'a str>,
 }
 
 /// Keep it until the command has ended: the route's settings live as long as it does.
-struct Query {
-    argv: Vec<String>,
+pub struct Query {
+    pub argv: Vec<String>,
     route: Option<(ReadOnly, Machine)>,
 }
 
@@ -47,7 +47,7 @@ fn clean(bytes: &[u8]) -> String {
 }
 
 impl Target<'_> {
-    fn command(&self, args: &[&str]) -> Result<Query, String> {
+    pub fn command(&self, args: &[&str]) -> Result<Query, String> {
         let mut query = vec![self.client];
         query.extend_from_slice(args);
         let mut cmd = plan(&query)?;
@@ -121,7 +121,7 @@ impl Target<'_> {
         Ok(report)
     }
 
-    fn snapshot(&self, args: &[&str]) -> Result<String, String> {
+    pub fn snapshot(&self, args: &[&str]) -> Result<String, String> {
         let query = self.command(args)?;
         let mut child = Command::new("/usr/bin/timeout")
             .args(["--foreground", "-k", "2", "20"])
@@ -312,7 +312,8 @@ impl Target<'_> {
     }
 }
 
-pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
+/// Splits `[--via HOST] [--kubeconfig PATH] [oc|kubectl]` from what follows.
+pub fn target<'a, 'b>(args: &'b [&'a str]) -> (Target<'a>, &'b [&'a str]) {
     let (via, args) = match args {
         ["--via", id, tail @ ..] => (Some(*id), tail),
         _ => (None, args),
@@ -325,11 +326,18 @@ pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
         [c @ ("oc" | "kubectl"), tail @ ..] => (*c, tail),
         _ => ("kubectl", args),
     };
-    let target = Target {
-        client,
-        via,
-        config,
-    };
+    (
+        Target {
+            client,
+            via,
+            config,
+        },
+        args,
+    )
+}
+
+pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
+    let (target, args) = target(args);
     match (mode, args) {
         ("pick", []) => target.pick(),
         ("run", [_, _, "forward", ..]) => target.forward(args),
@@ -348,7 +356,7 @@ fn untrusted_cluster_output() {
 }
 
 /// How urgent a row is, most urgent first. `None` leaves it out; unknown formats stay visible.
-fn rank(kind: &str, line: &str) -> Option<u8> {
+pub fn rank(kind: &str, line: &str) -> Option<u8> {
     let fields: Vec<_> = line.split_whitespace().collect();
     match (kind, fields.as_slice()) {
         ("nodes", [_, status, ..]) => Some(match status.split_once(',') {

@@ -82,13 +82,18 @@ fn launch(session: &str, cluster: &str, layout: &str, ids: &[&str]) -> Result<St
         quote(layout)
     );
     parse_workspace(&text)?;
+    open_once(session, "fleet", &text)
+}
+
+/// Hands the server one request in a private file that is removed afterwards.
+pub fn open_once(session: &str, kind: &str, text: &str) -> Result<String, String> {
     let dir = inventory::path()?.with_file_name("workspaces");
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&dir)
         .map_err(|e| e.to_string())?;
-    let name = format!("fleet-{}", std::process::id());
+    let name = format!("{kind}-{}", std::process::id());
     let path = dir.join(format!("{name}.toml"));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -101,6 +106,6 @@ fn launch(session: &str, cluster: &str, layout: &str, ids: &[&str]) -> Result<St
         .map_err(|e| e.to_string())
         .and_then(|_| super::open(session, &name));
     std::fs::remove_file(path)
-        .map_err(|e| format!("cannot remove temporary fleet workspace: {e}"))?;
+        .map_err(|e| format!("cannot remove the temporary workspace file: {e}"))?;
     result
 }

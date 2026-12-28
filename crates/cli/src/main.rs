@@ -3,6 +3,7 @@
 mod cluster;
 mod doctor;
 mod fleet;
+mod incident;
 mod json;
 mod kube;
 mod monitor;
@@ -42,6 +43,7 @@ Usage:
   muster kube pick [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl]
   muster kube run [same options] CONTEXT NS ACTION    explicit cluster query
   muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
+  muster incident [same options] CONTEXT NS [CLUSTER/HOST ...]   preview, then open checks and SSH
   muster inventory init|validate|list|show NAME   manage local SSH inventory
   muster fleet health CLUSTER[/HOST] [--jobs N]    check SSH access, 8 hosts at a time
   muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
@@ -335,6 +337,8 @@ fn main() -> ExitCode {
         ["fleet", "health", id, "--jobs", jobs] => trust::health_all(id, jobs),
         ["fleet", "keys", id] => trust::keys(id, false),
         ["fleet", "keys", id, "--check"] => trust::keys(id, true),
+        ["incident", tail @ ..] => incident::run(session, tail),
+        ["__snapshot", kind, scope @ ..] => incident::snapshot(kind, scope),
         ["__fleet_review",id,stamp]=>trust::menu(id,stamp),
         ["__hostkey",token,reason,kind,blob]=>return trust::capture(token,reason,kind,blob),
         ["__connect",id,stamp,program @ ..]=>trust::connect(id,stamp,program),

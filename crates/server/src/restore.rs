@@ -38,7 +38,8 @@ pub fn write_tab(t: &Tab, out: &mut String) -> Option<()> {
     out.push_str(&format!("tree = {}\nfocus = {focus}\n", quote(tree.trim())));
     for p in &t.panes {
         out.push_str("[[workspace.tab.pane]]\n");
-        if let Some(name) = &p.name {
+        // It comes back as a plain shell, so it must not claim to be a report.
+        if let Some(name) = p.name.as_ref().filter(|_| !p.snapshot) {
             out.push_str(&format!("name = {}\n", quote(name)));
         }
         if let Some(h) = &p.host {
@@ -134,6 +135,7 @@ pub fn spawn_tab(st: &State, spec: &TabSpec, dormant: bool, spawn: Spawn) -> std
             cwd: p.dir.clone(),
             host: p.host.clone(),
             dormant: dormant && p.host.is_some(),
+            program: p.read.as_ref().map(|r| r.program()),
             ..Launch::default()
         };
         match spawn(st, launch) {
@@ -141,6 +143,7 @@ pub fn spawn_tab(st: &State, spec: &TabSpec, dormant: bool, spawn: Spawn) -> std
                 if spec.saved.is_some() {
                     pane.name = p.name.clone();
                 }
+                pane.snapshot = p.read.is_some();
                 panes.push(pane);
             }
             Err(e) => {

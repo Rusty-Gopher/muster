@@ -53,6 +53,8 @@ pub struct PaneRt {
     pub name: Option<String>,
     /// The last directory seen, for when the process cannot be asked.
     pub dir: Option<PathBuf>,
+    /// Shows one finished cluster read (NS-35).
+    pub snapshot: bool,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
@@ -1500,6 +1502,7 @@ impl State {
             Prompt::RenamePane => {
                 if let Some(p) = self.focused_mut() {
                     p.name = (!name.is_empty()).then_some(name);
+                    p.snapshot = false;
                 }
             }
             Prompt::RenameWorkspace => {
@@ -2630,6 +2633,7 @@ mod tests {
                 last_output: Instant::now(),
                 name: None,
                 dir: None,
+                snapshot: false,
             },
             rx,
         )
