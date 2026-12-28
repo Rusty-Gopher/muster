@@ -315,10 +315,42 @@ Checks run sequentially with an eight-second timeout per host. For periodic
 checks, run `watch -n 60 muster fleet health demo-lab` and stop with Ctrl+C.
 OpenSSH still reads your configuration, including jump host settings.
 
-After an SSH failure (exit 255) on a direct inventory IP using system SSH,
+Jump-host review and `--check` are available in the source build on `main`.
+The v0.10.0 packages only support direct IP review.
+
+After an inventory SSH failure (exit 255) using system OpenSSH,
 type `review` to check for changed keys. Other failures can produce the same
-exit code. Review uses `ssh -G` to check routing, `ssh-keygen` to find existing
-entries and `ssh-keyscan` to fetch an Ed25519 candidate.
+exit code. Review uses the same inventory route as login. Set `jump_host`
+once per cluster or override it on a host. Set `jump_host: none` for a
+direct connection when the cluster uses a gateway.
+
+```yaml
+version: 1
+clusters:
+  demo-lab:
+    jump_host: operator@gateway.example.invalid:2222
+    hosts:
+      app:
+        machine: rack-a
+        role: worker
+        address: app.internal.example.invalid
+        port: 2201
+      local:
+        machine: rack-b
+        role: management
+        address: 192.0.2.10
+        jump_host: none
+```
+
+Press **Ctrl+B**, then **R** after editing the inventory. Run
+`muster fleet keys demo-lab/app` to review one destination. Append `--check` to
+display the fingerprints without prompting or writing. A successful check
+means retrieval succeeded, even if the key changed. Muster checks
+the route with `ssh -G` and uses OpenSSH’s local `KnownHostsCommand` to
+obtain the destination key before target authentication. The gateway must
+already be trusted, allow SSH forwarding and support noninteractive login.
+It needs no shell or helper.
+If the gateway fails, Muster never retries directly or replaces gateway keys.
 
 **Verify the new fingerprint through a trusted channel**, such as the machine
 console. A scan alone cannot establish identity. Enter the complete SHA256
@@ -329,9 +361,9 @@ to `~/.ssh/known_hosts` before replacing the file. The SSH failure prompt
 retries once with strict checking. The fleet command reviews each host separately
 and leaves connections alone.
 
-Use OpenSSH directly for first connections, jump hosts, host aliases, shared
-entries, certificate authorities and custom trust files. Review requires a
-regular user-owned file (up to 1 MiB) and a private, user-controlled SSH directory.
+Use OpenSSH directly for first connections, changed gateway keys, aliases
+that rewrite the destination, shared entries, certificate authorities and custom
+trust files. Review requires a regular user-owned file (up to 1 MiB) and a private, user-controlled SSH directory.
 No scan runs at startup or on sidebar redraw.
 
 ## Runbooks

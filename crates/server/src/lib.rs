@@ -659,11 +659,7 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
             }
             .ok_or_else(|| io::Error::other("no ssh program found, or not a host name"))?;
             cmd.arg("__pane").arg("exec");
-            if st.config.ssh.is_none()
-                && st.config.inventory.get(host).is_some_and(|m| {
-                    m.jump.is_empty() && m.address.parse::<std::net::IpAddr>().is_ok()
-                })
-            {
+            if st.config.ssh.is_none() && st.config.inventory.contains_key(host) {
                 cmd.args(["/proc/self/exe", "__connect", host]);
             }
             cmd.args(args);

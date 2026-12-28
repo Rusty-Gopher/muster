@@ -40,7 +40,8 @@ Usage:
   muster kube run [same options] CONTEXT NS ACTION    explicit cluster query
   muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
   muster inventory init|validate|list|show NAME   manage local SSH inventory
-  muster fleet health|keys CLUSTER[/HOST]    check SSH or review host keys
+  muster fleet health CLUSTER[/HOST]    check SSH access
+  muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
   muster runbook list [FILTER]|show NAME|run NAME
   muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
   muster ssh CLUSTER/HOST    open an inventory workspace
@@ -308,8 +309,10 @@ fn main() -> ExitCode {
         ["kube",mode@("pick"|"run"),tail @ ..]=>cluster::run(mode,tail),
         ["kube","plan",tail @ ..]=>kube::plan(tail).map(|v|v.join(" ")),
         ["runbook",tail @ ..]=>runbook::run(tail),
-        ["fleet",action @ ("health"|"keys"),id]=>trust::fleet(action,id),
+        ["fleet",action @ ("health"|"keys"),id]=>trust::fleet(action,id,false),
+        ["fleet","keys",id,"--check"]=>trust::fleet("keys",id,true),
         ["__fleet_review",id]=>trust::menu(id),
+        ["__hostkey",token,reason,kind,blob]=>return trust::capture(token,reason,kind,blob),
         ["__connect",id,program @ ..]=>trust::connect(id,program),
         ["inventory"|"fleet"|"ssh",..]=>fleet::run(session,&args),
         ["open", name] if !name.starts_with('-') => open(session, name),

@@ -20,8 +20,11 @@ can.
 .B inventory init|validate|list|show
 Manage the private inventory in ~/.config/muster/inventory.yaml.
 .TP
-.B fleet health|keys CLUSTER[/HOST]
-Test SSH access or review keys. Verify each replacement fingerprint independently.
+.B fleet health CLUSTER[/HOST]
+Test SSH access.
+.TP
+.B fleet keys CLUSTER[/HOST] [--check]
+Review keys through the inventory route. Use --check to display fingerprints without updating trust. Verify each replacement fingerprint independently.
 .TP
 .B runbook list [FILTER]|show NAME|run NAME
 Search, preview or explicitly run local commands from ~/.config/muster/runbooks.yaml.

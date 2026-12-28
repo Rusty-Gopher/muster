@@ -41,21 +41,21 @@ pub fn menu(id: &str) -> Result<String, String> {
         "k" => "keys",
         _ => return Ok(String::new()),
     };
-    if let Err(e) = fleet(action, id) {
+    if let Err(e) = fleet(action, id, false) {
         println!("{e}")
     }
     prompt("Enter to close")?;
     Ok(String::new())
 }
 
-// Only wrap direct inventory connections using system OpenSSH. A failed
+// Only wrap inventory connections using system OpenSSH. A failed
 // connection is an invitation to review, never proof that the key changed.
 pub fn connect(id: &str, argv: &[&str]) -> Result<String, String> {
     let machine = inventory::load()?
         .remove(id)
         .ok_or("inventory changed, reload it")?;
     let expected = machine.command(&None).ok_or("missing ssh")?;
-    if argv != expected || !direct(&machine) {
+    if argv != expected {
         return Err("inventory changed, reload it".into());
     }
     let status = Command::new(argv[0])
@@ -64,7 +64,7 @@ pub fn connect(id: &str, argv: &[&str]) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     if status.code() == Some(255)
         && prompt("SSH failed. Type review to check for a changed host key:")? == "review"
-        && review(&machine)?
+        && review(&machine, false)?
     {
         return Err(Command::new(argv[0])
             .args([
@@ -80,7 +80,7 @@ pub fn connect(id: &str, argv: &[&str]) -> Result<String, String> {
     Ok(String::new())
 }
 
-pub fn fleet(action: &str, id: &str) -> Result<String, String> {
+pub fn fleet(action: &str, id: &str, check_only: bool) -> Result<String, String> {
     let hosts = inventory::load()?;
     let mut count = 0;
     let mut failed = 0;
@@ -95,7 +95,7 @@ pub fn fleet(action: &str, id: &str) -> Result<String, String> {
             let (ok, label) = health(m)?;
             println!("  {label}  {} ms", start.elapsed().as_millis());
             failed += usize::from(!ok);
-        } else if let Err(e) = review(m) {
+        } else if let Err(e) = review(m, check_only) {
             println!("  {e}");
             failed += 1;
         }
@@ -165,8 +165,138 @@ fn classify(ok: bool, msg: &str) -> &'static str {
     }
 }
 
-fn direct(m: &Machine) -> bool {
-    m.jump.is_empty() && m.address.parse::<std::net::IpAddr>().is_ok()
+// OpenSSH invokes this local helper during host key lookup. Fail the
+// HOSTNAME lookup deliberately, before destination authentication.
+pub fn capture(token: &str, reason: &str, kind: &str, blob: &str) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    if reason == "ORDER" {
+        return ExitCode::SUCCESS;
+    }
+    if reason == "HOSTNAME"
+        && kind == "ssh-ed25519"
+        && token.len() == 32
+        && token.bytes().all(|b| b.is_ascii_hexdigit())
+        && blob.len() == 68
+        && blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+    {
+        eprintln!("muster-key-{token} {blob}");
+    }
+    ExitCode::FAILURE
+}
+
+// Bind the callback to this invocation. Never interpret ordinary SSH
+// diagnostics (or jump host banners) as candidate key material.
+fn candidate(cmd: &[String]) -> Result<String, String> {
+    let mut random = [0u8; 16];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut random))
+        .map_err(|e| e.to_string())?;
+    let token = format!("{:032x}", u128::from_ne_bytes(random));
+    let callback = format!(
+        "KnownHostsCommand=/proc/{}/exe __hostkey {token} %I %t %K",
+        std::process::id()
+    );
+    let mut child = probe(cmd, &callback)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    child
+        .stderr
+        .take()
+        .ok_or("missing SSH diagnostics")?
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.code() != Some(255) || bytes.len() > 65536 {
+        return Err("SSH key review failed or timed out".into());
+    }
+    extract(&bytes, &token)
+}
+
+fn probe(cmd: &[String], callback: &str) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command
+        .args([
+            "-k",
+            "2",
+            "20",
+            &cmd[0],
+            "-T",
+            "-N",
+            "-S",
+            "none",
+            "-oConnectTimeout=10",
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-oBatchMode=yes",
+            "-oPreferredAuthentications=none",
+            "-oPermitLocalCommand=no",
+            "-oForwardAgent=no",
+            "-oClearAllForwardings=yes",
+            "-oHostKeyAlgorithms=ssh-ed25519",
+            "-oLogLevel=QUIET",
+            "-o",
+            callback,
+        ])
+        .args(&cmd[1..]);
+    command
+}
+
+fn extract(bytes: &[u8], token: &str) -> Result<String, String> {
+    let prefix = format!("muster-key-{token} ");
+    let mut keys = bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.strip_prefix(prefix.as_bytes()));
+    let key = keys.next().ok_or(
+        "no Ed25519 key from destination, check the inventory route, jump host trust and OpenSSH KnownHostsCommand support",
+    )?;
+    if keys.next().is_some()
+        || key.len() != 68
+        || !key
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(b))
+    {
+        return Err("invalid or ambiguous SSH key response".into());
+    }
+    String::from_utf8(key.to_vec()).map_err(|e| e.to_string())
+}
+
+// ssh -G may bracket numeric addresses and normalize decimal ports.
+// Compare the components, including the jump user and any explicit port.
+fn jump_parts(value: &str) -> Option<(&str, &str, Option<u16>)> {
+    let (user, endpoint) = value.split_once('@').unwrap_or(("", value));
+    let (host, port) = match endpoint.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port.parse().ok()?)),
+        None => (endpoint, None),
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(host);
+    Some((user, host, port))
+}
+
+fn route_matches(m: &Machine, settings: &str) -> bool {
+    let get = |key: &str| settings.lines().find_map(|s| s.strip_prefix(key));
+    let jump_ok = match (m.jump.as_str(), get("proxyjump ")) {
+        ("" | "none", None | Some("none")) => true,
+        ("" | "none", _) | (_, None) => false,
+        (expected, Some(actual)) => {
+            jump_parts(expected).is_some_and(|parts| Some(parts) == jump_parts(actual))
+        }
+    };
+    get("hostname ") == Some(m.address.as_str())
+        && get("port ").and_then(|p| p.parse::<u16>().ok()) == Some(m.port.unwrap_or(22))
+        && jump_ok
+        && ["proxycommand ", "hostkeyalias ", "knownhostscommand "]
+            .iter()
+            .all(|key| get(key).is_none())
 }
 
 fn fingerprint(kind: &str, blob: &str) -> Result<String, String> {
@@ -206,16 +336,46 @@ fn fingerprint(kind: &str, blob: &str) -> Result<String, String> {
         .ok_or("invalid host key".into())
 }
 
-fn review(m: &Machine) -> Result<bool, String> {
-    if !direct(m) {
-        return Err("key review requires a direct inventory IP without a jump host".into());
+// ProxyJump starts a separate ssh client. It inherits -F but not the
+// destination's -o options. Keep the overlay alive through the handshake
+// without writing configuration or copying identity material to disk.
+fn review_config(cmd: &mut Vec<String>) -> Result<Option<fs::File>, String> {
+    use rustix::fs::{MemfdFlags, memfd_create};
+    use std::os::fd::AsRawFd;
+    if cmd.get(1).map(String::as_str) != Some("-J") || cmd.get(2).is_some_and(|j| j == "none") {
+        return Ok(None);
     }
+    let mut config = fs::File::from(
+        memfd_create("muster-review", MemfdFlags::CLOEXEC).map_err(|e| e.to_string())?,
+    );
+    config
+        .write_all(
+            b"Host *
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  BatchMode yes
+  ForwardAgent no
+  PermitLocalCommand no
+  ControlPath none
+  Include ~/.ssh/config
+Host *
+  Include /etc/ssh/ssh_config
+",
+        )
+        .map_err(|e| e.to_string())?;
+    let path = format!("/proc/{}/fd/{}", std::process::id(), config.as_raw_fd());
+    cmd.splice(1..1, ["-F".to_string(), path]);
+    Ok(Some(config))
+}
+
+fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
     let path = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("missing home")?
         .join(".ssh/known_hosts");
-    let cmd = m.command(&None).ok_or("missing ssh")?;
+    let mut cmd = m.command(&None).ok_or("missing ssh")?;
+    let _config = review_config(&mut cmd)?;
     let cfg = Command::new("/usr/bin/timeout")
         .args(["5", &cmd[0], "-G", "-T"])
         .args(&cmd[1..])
@@ -227,11 +387,7 @@ fn review(m: &Machine) -> Result<bool, String> {
     let get = |key: &str| settings.lines().find_map(|s| s.strip_prefix(key));
     let port = m.port.unwrap_or(22);
     if !cfg.status.success()
-        || get("hostname ") != Some(&m.address)
-        || get("port ") != Some(port.to_string().as_str())
-        || ["hostkeyalias ", "proxycommand ", "proxyjump "]
-            .iter()
-            .any(|key| get(key).is_some())
+        || !route_matches(m, &settings)
         || get("userknownhostsfile ").and_then(|s| s.split_whitespace().next()) != path.to_str()
     {
         return Err("custom SSH routing or trust file, review manually".into());
@@ -270,44 +426,31 @@ fn review(m: &Machine) -> Result<bool, String> {
         let blob = fields.next().ok_or("missing key")?;
         previous.push((kind, fingerprint(kind, blob)?));
     }
-    let scan = Command::new("/usr/bin/timeout")
-        .args([
-            "7",
-            "/usr/bin/ssh-keyscan",
-            "-T",
-            "5",
-            "-t",
-            "ed25519",
-            "-p",
-            &port.to_string(),
-            &m.address,
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    let data = String::from_utf8_lossy(&scan.stdout);
-    let words = data.split_whitespace().collect::<Vec<_>>();
-    if !scan.status.success() || words.len() != 3 || words[0] != host || words[1] != "ssh-ed25519" {
-        return Err("no unambiguous Ed25519 response".into());
+    if !m.jump.is_empty() && m.jump != "none" {
+        println!("  Checking {host} via {}", m.jump);
     }
-    let next = fingerprint("ssh-ed25519", words[2])?;
+    let blob = candidate(&cmd)?;
+    let next = fingerprint("ssh-ed25519", &blob)?;
     if previous.iter().any(|(_, fp)| fp == &next) {
         println!("  Unchanged {next}");
         return Ok(false);
     }
-    println!("Review · {host} · replace all {} matching keys", rows.len());
+    println!("Changed · {host} · {} saved keys", rows.len());
     for (kind, fp) in previous {
         println!("Old {kind} {fp}")
     }
     println!("New ssh-ed25519 {next}");
+    if check_only {
+        return Ok(false);
+    }
+    println!("Approval replaces all listed keys for {host}.");
     if prompt(
         "Enter the full SHA256 fingerprint from a trusted independent source to replace this key, or Enter to skip:",
     )? != next
     {
         return Err("key unchanged".into());
     }
-    let updated = rotate(&original, &rows, words[2])?;
+    let updated = rotate(&original, &rows, &blob)?;
     let backup = save(&path, &original, &updated)?;
     println!("Updated {host}. Backup {}", backup.display());
     Ok(true)
@@ -442,5 +585,116 @@ mod tests {
                 .starts_with("SHA256:")
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    const SAMPLE: &str = include_str!("../../../examples/inventory.example.yaml");
+
+    #[test]
+    fn gateway_defaults_override_and_direct_exception() {
+        let yaml = SAMPLE
+            .replace("gateway.example.invalid", "ops@192.0.2.1:2222")
+            .replace("role: worker", "role: worker\n        jump_host: none")
+            .replace(
+                "user: admin",
+                "user: admin\n        jump_host: other.example.invalid\n        port: 2201",
+            );
+        let inv = inventory::parse(&yaml).unwrap();
+        for (name, via, reported, port) in [
+            (
+                "master-0",
+                "ops@192.0.2.1:2222",
+                "proxyjump ops@[192.0.2.1]:2222",
+                22,
+            ),
+            (
+                "provisioner",
+                "other.example.invalid",
+                "proxyjump other.example.invalid",
+                2201,
+            ),
+            ("worker-0", "none", "", 22),
+        ] {
+            let m = &inv[&format!("demo-lab/{name}")];
+            let cmd = m.command(&None).unwrap();
+            assert_eq!(cmd[2], via);
+            let probe = probe(&cmd, "KnownHostsCommand=test");
+            let args = probe
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(args.ends_with(&cmd[1..].iter().map(String::as_str).collect::<Vec<_>>()));
+            assert!(args.contains(&"-oStrictHostKeyChecking=yes"));
+            let settings = format!("hostname {}\nport {port}\n{reported}\n", m.address);
+            assert!(route_matches(m, &settings));
+            assert!(!route_matches(
+                m,
+                &format!("{settings}proxycommand alternate\n")
+            ));
+            assert!(!route_matches(
+                m,
+                &settings.replace("hostname ", "hostname other-")
+            ));
+            if via != "none" {
+                assert!(!route_matches(m, &settings.replace(reported, "")));
+                assert!(!route_matches(
+                    m,
+                    &settings.replace(reported, "proxyjump wrong")
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn jump_review_applies_read_only_options_to_both_clients() {
+        let inv = inventory::parse(SAMPLE).unwrap();
+        let mut cmd = inv["demo-lab/master-0"].command(&None).unwrap();
+        let original = cmd.clone();
+        let _file = review_config(&mut cmd).unwrap().unwrap();
+        assert_eq!(cmd[1], "-F");
+        assert_eq!(cmd[3..], original[1..]);
+        let config = fs::read_to_string(&cmd[2]).unwrap();
+        for setting in [
+            "StrictHostKeyChecking yes",
+            "UpdateHostKeys no",
+            "BatchMode yes",
+            "ControlPath none",
+        ] {
+            assert!(config.contains(setting));
+        }
+        let mut direct = vec!["ssh".into(), "-J".into(), "none".into()];
+        assert!(review_config(&mut direct).unwrap().is_none());
+    }
+
+    #[test]
+    fn direct_inventory_never_silently_changes_route() {
+        let inv = inventory::parse(&SAMPLE.replace("    jump_host: gateway.example.invalid\n", ""))
+            .unwrap();
+        let m = &inv["demo-lab/master-0"];
+        let settings = format!("hostname {}\nport 22\n", m.address);
+        assert!(route_matches(m, &settings));
+        assert!(!route_matches(
+            m,
+            &format!("{settings}proxyjump unexpected\n")
+        ));
+        assert!(!route_matches(
+            m,
+            &format!("{settings}knownhostscommand external\n")
+        ));
+        assert!(!m.command(&None).unwrap().iter().any(|a| a == "-J"));
+    }
+
+    #[test]
+    fn only_a_single_matching_callback_is_accepted() {
+        let blob = "A".repeat(68);
+        let line = format!("muster-key-abc {blob}\n");
+        assert_eq!(extract(line.as_bytes(), "abc").unwrap(), blob);
+        assert!(extract(line.as_bytes(), "other").is_err());
+        assert!(extract(line.repeat(2).as_bytes(), "abc").is_err());
+        assert!(extract(b"muster-key-abc bad\x1b\n", "abc").is_err());
+        assert!(extract(b"Host key verification failed.\n", "abc").is_err());
     }
 }
