@@ -3155,7 +3155,7 @@ impl Nested {
 
 impl Drop for Nested {
     fn drop(&mut self) {
-        for name in ["live", "saved", "made", "clean"] {
+        for name in ["live", "saved", "made", "clean", "default"] {
             muster(&self.inner, &["-s", name, "kill-server"]);
         }
         let _ = self.outer.child.kill();
@@ -3345,4 +3345,59 @@ fn ns_34_two_people_choosing_one_name_do_not_share_it() {
     n.client.keys("clear; m sessions new made\r");
     n.client.wait_for("already running");
     drop((lock, other));
+}
+
+#[test]
+fn ns_36_health_is_parallel_bounded_and_stops_with_ctrl_c() {
+    let s = server("ns36");
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut text = String::from("version: 1\nclusters:\n  lab:\n    hosts:\n");
+    for i in 0..9 {
+        text += &format!(
+            "      h{i}:\n        machine: m{i}\n        role: worker\n        address: 127.0.0.1\n        port: {port}\n        jump_host: none\n"
+        );
+    }
+    std::fs::write(s.dir.join("muster/inventory.yaml"), text).unwrap();
+    for jobs in ["0", "33", "x"] {
+        assert!(!muster(&s.dir, &["fleet", "health", "lab", "--jobs", jobs]).0);
+    }
+    // One stage of nine hosts has one deadline, not nine.
+    let start = Instant::now();
+    let (ok, out) = muster(&s.dir, &["fleet", "health", "lab", "--jobs", "9"]);
+    assert!(!ok && start.elapsed() < Duration::from_secs(14), "{out}");
+    for i in 0..9 {
+        assert!(out.contains(&format!("lab/h{i} ")), "{out}");
+    }
+    let accepted = || std::iter::from_fn(|| silent.accept().ok()).collect::<Vec<_>>();
+    assert_eq!(accepted().len(), 9);
+    let mut a = attach(&s, hello(110, 24));
+    a.wait_for("$");
+    a.keys(&format!(
+        "'{}' fleet health lab --jobs 3; echo stopped-$((40+2))\r",
+        env!("CARGO_BIN_EXE_muster")
+    ));
+    std::thread::sleep(Duration::from_secs(2));
+    let open = accepted();
+    assert_eq!(open.len(), 3);
+    a.keys("\x03");
+    a.wait_for("$ ");
+    let children = || {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+            .filter(|c| String::from_utf8_lossy(c).contains(&port.to_string()))
+            .count()
+    };
+    let start = Instant::now();
+    while children() > 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "ssh is still running"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(accepted().is_empty());
 }

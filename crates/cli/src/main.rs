@@ -43,7 +43,7 @@ Usage:
   muster kube run [same options] CONTEXT NS ACTION    explicit cluster query
   muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
   muster inventory init|validate|list|show NAME   manage local SSH inventory
-  muster fleet health CLUSTER[/HOST]    check SSH access
+  muster fleet health CLUSTER[/HOST] [--jobs N]    check SSH access, 8 hosts at a time
   muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
   muster runbook list [FILTER]|show NAME|run NAME
   muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
@@ -331,8 +331,10 @@ fn main() -> ExitCode {
         ["kube",mode@("pick"|"run"),tail @ ..]=>cluster::run(mode,tail),
         ["kube","plan",tail @ ..]=>kube::preview(tail),
         ["runbook",tail @ ..]=>runbook::run(tail),
-        ["fleet",action @ ("health"|"keys"),id]=>trust::fleet(action,id,false),
-        ["fleet","keys",id,"--check"]=>trust::fleet("keys",id,true),
+        ["fleet", "health", id] => trust::health_all(id, &trust::JOBS.to_string()),
+        ["fleet", "health", id, "--jobs", jobs] => trust::health_all(id, jobs),
+        ["fleet", "keys", id] => trust::keys(id, false),
+        ["fleet", "keys", id, "--check"] => trust::keys(id, true),
         ["__fleet_review",id,stamp]=>trust::menu(id,stamp),
         ["__hostkey",token,reason,kind,blob]=>return trust::capture(token,reason,kind,blob),
         ["__connect",id,stamp,program @ ..]=>trust::connect(id,stamp,program),

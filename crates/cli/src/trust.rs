@@ -28,11 +28,11 @@ pub fn prompt(label: &str) -> Result<String, String> {
     Ok(line.trim().into())
 }
 
-const STALE: &str =
+pub const STALE: &str =
     "the inventory changed since it was loaded, press Ctrl+B then R and choose the host again";
 
 /// The file must still say what the server showed when the user chose (NS-31).
-fn unchanged(id: &str, stamp: &str) -> Result<inventory::Inventory, String> {
+pub fn unchanged(id: &str, stamp: &str) -> Result<inventory::Inventory, String> {
     let now = inventory::load().map_err(|e| format!("{e}\n{STALE}"))?;
     if inventory::stamp(&now, id) != stamp {
         return Err(STALE.into());
@@ -58,7 +58,7 @@ pub fn menu(id: &str, stamp: &str) -> Result<String, String> {
         "k" => "keys",
         _ => return Ok(String::new()),
     };
-    if let Err(e) = unchanged(id, stamp).and_then(|hosts| check(&hosts, action, id, false)) {
+    if let Err(e) = unchanged(id, stamp).and_then(|hosts| check(&hosts, action, id, false, JOBS)) {
         println!("{e}")
     }
     prompt("Enter to close")?;
@@ -98,8 +98,48 @@ pub fn connect(id: &str, stamp: &str, argv: &[&str]) -> Result<String, String> {
     Ok(String::new())
 }
 
-pub fn fleet(action: &str, id: &str, check_only: bool) -> Result<String, String> {
-    check(&inventory::load()?, action, id, check_only)
+pub const JOBS: usize = 8;
+
+pub fn keys(id: &str, check_only: bool) -> Result<String, String> {
+    check(&inventory::load()?, "keys", id, check_only, 1)
+}
+
+pub fn health_all(id: &str, jobs: &str) -> Result<String, String> {
+    let jobs = jobs
+        .parse()
+        .ok()
+        .filter(|n| (1..=32).contains(n))
+        .ok_or("--jobs takes 1 to 32")?;
+    check(&inventory::load()?, "health", id, false, jobs)
+}
+
+/// Runs `work` on every item with at most `jobs` at once; `done` sees each result as it arrives.
+fn each<T: Sync, R: Send>(
+    items: &[T],
+    jobs: usize,
+    work: impl Fn(&T) -> R + Sync,
+    mut done: impl FnMut(&T, R),
+) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..jobs.min(items.len()) {
+            let (tx, next, work) = (tx.clone(), &next, &work);
+            scope.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    if tx.send((i, work(item))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        for (i, result) in rx {
+            done(&items[i], result);
+        }
+    });
 }
 
 fn check(
@@ -107,27 +147,37 @@ fn check(
     action: &str,
     id: &str,
     check_only: bool,
+    jobs: usize,
 ) -> Result<String, String> {
-    let mut count = 0;
-    let mut failed = 0;
-    for (name, m) in hosts
+    let chosen: Vec<_> = hosts
         .iter()
         .filter(|(name, m)| name.as_str() == id || m.cluster == id)
-    {
-        count += 1;
-        println!("{name} · {} · {}", m.address, m.environment);
-        if action == "health" {
-            let start = Instant::now();
-            let (ok, label) = health(m)?;
-            println!("  {label}  {} ms", start.elapsed().as_millis());
-            failed += usize::from(!ok);
-        } else if let Err(e) = review(m, check_only) {
-            println!("  {e}");
-            failed += 1;
-        }
-    }
+        .collect();
+    let count = chosen.len();
     if count == 0 {
         return Err("unknown inventory target".into());
+    }
+    let mut failed = 0;
+    let title = |name: &str, m: &Machine| format!("{name} · {} · {}", m.address, m.environment);
+    if action == "health" {
+        let work = |(_, m): &(&String, &Machine)| {
+            let start = Instant::now();
+            let (ok, label) = health(m).unwrap_or_else(|e| (false, e));
+            (ok, format!("{label}  {} ms", start.elapsed().as_millis()))
+        };
+        each(&chosen, jobs, work, |(name, m), (ok, text)| {
+            println!("{}\n  {text}", title(name, m));
+            failed += usize::from(!ok);
+        });
+    } else {
+        // Keys are reviewed one at a time: each needs its own decision.
+        for (name, m) in chosen {
+            println!("{}", title(name, m));
+            if let Err(e) = review(m, check_only) {
+                println!("  {e}");
+                failed += 1;
+            }
+        }
     }
     if failed > 0 {
         return Err(format!("{failed} of {count} checks failed"));
@@ -721,6 +771,28 @@ mod route_tests {
         }
         let mut direct = vec!["ssh".into(), "-J".into(), "none".into()];
         assert!(review_config(&mut direct).unwrap().is_none());
+    }
+
+    #[test]
+    fn ns_36_checks_are_bounded_and_keep_their_names() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..50).collect();
+        let start = Instant::now();
+        let mut seen = Vec::new();
+        let slow = |i: &usize| {
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            now.fetch_sub(1, SeqCst);
+            i * 2
+        };
+        each(&items, 8, slow, |i, r| seen.push((*i, r)));
+        // One after another this takes a full second.
+        assert!(start.elapsed().as_millis() < 700, "{:?}", start.elapsed());
+        assert_eq!(most.load(SeqCst), 8);
+        seen.sort();
+        assert_eq!(seen, (0..50).map(|i| (i, i * 2)).collect::<Vec<_>>());
+        each(&[] as &[usize], 8, slow, |_, _| panic!("nothing to do"));
     }
 
     #[test]
