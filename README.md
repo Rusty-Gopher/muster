@@ -13,7 +13,7 @@ A Linux terminal multiplexer for local shells, SSH hosts and Kubernetes. Detach 
 
 ## Quick start
 
-[Download v0.10.0 for Ubuntu 24.04+ or Debian 13+ (amd64)](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster_0.10.0-1_amd64.deb) · [Verify and install](GUIDE.md#install) · [Portable Linux archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/muster-v0.10.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.10.0/SHA256SUMS)
+[Download v0.11.0 for Ubuntu 24.04+ or Debian 13+ (amd64)](https://github.com/Rusty-Gopher/muster/releases/download/v0.11.0/muster_0.11.0-1_amd64.deb) · [Verify and install](GUIDE.md#install) · [Portable Linux archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.11.0/muster-v0.11.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.11.0/SHA256SUMS)
 
 From a terminal outside Muster, run one of these commands.
 
