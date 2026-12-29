@@ -541,11 +541,7 @@ impl TrustFile {
             updated = rotate(&updated, &rows, &change.blob)?;
         }
         let backup = save(&self.path, &self.original, &updated)?;
-        println!(
-            "Updated {} destination(s). Backup {}",
-            changes.len(),
-            backup.display()
-        );
+        println!("Saved new host keys. Backup {}", backup.display());
         Ok(())
     }
 }
@@ -565,7 +561,11 @@ struct Change {
 
 impl Change {
     fn show(&self) {
-        println!("  Changed · {}", self.host);
+        println!(
+            "  {} · saved keys to replace: {}",
+            self.host,
+            self.rows.len()
+        );
         for (kind, fp) in &self.previous {
             println!("  Old {kind} {fp}");
         }
@@ -760,6 +760,13 @@ mod tests {
     #[test]
     fn explicit_key_approval() {
         let next = "SHA256:example";
+        for answer in ["r", "R"] {
+            assert!(approved(answer, Some(next)));
+            assert!(approved(answer, None));
+        }
+        for answer in ["", "yes", "verified", next] {
+            assert!(!approved(answer, None));
+        }
         assert!(approved("verified", Some(next)));
         assert!(approved(next, Some(next)));
         for answer in ["", "yes", "review", "SHA256:exam", "SHA256:wrong"] {
@@ -779,6 +786,40 @@ mod tests {
         assert!(rotate("old\nold\n", &["old"], "new").is_err());
         assert!(fingerprint("ssh-ed25519", "invalid").is_err());
     }
+    #[test]
+    fn fleet_rotation_is_one_write_or_none() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = std::env::temp_dir().join(format!("muster-batch-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        let original = "a ssh-rsa old\n# untouched\nb ssh-ed25519 old\n".to_string();
+        fs::write(&path, &original).unwrap();
+        let file = TrustFile { path, original };
+        let change = |host: &str, kind: &str| Change {
+            host: host.into(),
+            rows: vec![format!("{host} {kind} old")],
+            previous: vec![],
+            next: String::new(),
+            blob: format!("new-{host}"),
+        };
+        for other in ["a", "missing"] {
+            assert!(
+                file.apply(&[change("a", "ssh-rsa"), change(other, "ssh-rsa")])
+                    .is_err()
+            );
+            assert_eq!(read_hosts(&file.path).unwrap(), file.original);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        file.apply(&[change("a", "ssh-rsa"), change("b", "ssh-ed25519")])
+            .unwrap();
+        assert_eq!(
+            read_hosts(&file.path).unwrap(),
+            "a ssh-ed25519 new-a\n# untouched\nb ssh-ed25519 new-b\n"
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn backup_and_stale_review() {
         use std::os::unix::fs::DirBuilderExt;
