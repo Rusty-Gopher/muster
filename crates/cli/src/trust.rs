@@ -65,8 +65,7 @@ pub fn menu(id: &str, stamp: &str) -> Result<String, String> {
     Ok(String::new())
 }
 
-// Review is offered for system OpenSSH only. A failed connection is
-// an invitation to review, never proof that the key changed.
+// Only system OpenSSH and an independently probed destination can trigger review.
 pub fn connect(id: &str, stamp: &str, argv: &[&str]) -> Result<String, String> {
     let machine = unchanged(id, stamp)?.remove(id).ok_or(STALE)?;
     let program = argv.first().ok_or("missing ssh")?.to_string();
@@ -76,26 +75,33 @@ pub fn connect(id: &str, stamp: &str, argv: &[&str]) -> Result<String, String> {
     if machine.command(&None).is_none_or(|system| system != argv) {
         return Err(Command::new(argv[0]).args(&argv[1..]).exec().to_string());
     }
-    let status = Command::new(argv[0])
-        .args(&argv[1..])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.code() == Some(255)
-        && prompt("SSH failed. Type review to check for a changed host key:")? == "review"
-        && review(&machine, false)?
+    let mut login = Command::new(argv[0]);
+    // Let OpenSSH handle enrollment, unsupported configurations and failed probes.
+    if io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && let Ok(store) = TrustFile::load()
+        && let Ok(Scan::Changed(change)) = scan(&machine, &store.path)
+        && change
+            .previous
+            .iter()
+            .any(|(kind, _)| kind == "ssh-ed25519")
     {
-        return Err(Command::new(argv[0])
-            .args([
-                "-oStrictHostKeyChecking=yes",
-                "-oUpdateHostKeys=no",
-                "-S",
-                "none",
-            ])
-            .args(&argv[1..])
-            .exec()
-            .to_string());
+        println!("SSH host key changed · {id} · {}", machine.machine);
+        change.show();
+        if !confirm(std::slice::from_ref(&change), true)? {
+            return Ok("Cancelled. Saved keys unchanged.".into());
+        }
+        unchanged(id, stamp)?;
+        store.apply(&[change])?;
+        println!("Connecting to {id}…");
+        login.args([
+            "-oStrictHostKeyChecking=yes",
+            "-oUpdateHostKeys=no",
+            "-S",
+            "none",
+        ]);
     }
-    Ok(String::new())
+    Err(login.args(&argv[1..]).exec().to_string())
 }
 
 pub const JOBS: usize = 8;
@@ -170,13 +176,39 @@ fn check(
             failed += usize::from(!ok);
         });
     } else {
-        // Keys are reviewed one at a time: each needs its own decision.
+        let store = TrustFile::load()?;
+        let mut changes = Vec::new();
         for (name, m) in chosen {
             println!("{}", title(name, m));
-            if let Err(e) = review(m, check_only) {
-                println!("  {e}");
-                failed += 1;
+            match scan(m, &store.path) {
+                Ok(Scan::Unchanged(fp)) => println!("  Unchanged {fp}"),
+                Ok(Scan::Changed(change)) => {
+                    println!("  Changed (see below)");
+                    changes.push((name, change));
+                }
+                Err(e) => {
+                    println!("  {e}");
+                    failed += 1;
+                }
             }
+        }
+        let changes: Vec<_> = changes
+            .into_iter()
+            .map(|(name, change)| {
+                println!("\n{name}");
+                change.show();
+                change
+            })
+            .collect();
+        if failed > 0 {
+            println!("Skipped {failed} failed checks. Their keys will stay unchanged.");
+        }
+        if !check_only && !changes.is_empty() {
+            if !confirm(&changes, false)? {
+                return Err("Cancelled. Saved keys unchanged.".into());
+            }
+            unchanged(id, &inventory::stamp(hosts, id))?;
+            store.apply(&changes)?;
         }
     }
     if failed > 0 {
@@ -480,12 +512,95 @@ Host *
     Ok(config)
 }
 
-fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
-    let path = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or("missing home")?
-        .join(".ssh/known_hosts");
+struct TrustFile {
+    path: PathBuf,
+    original: String,
+}
+
+impl TrustFile {
+    fn load() -> Result<Self, String> {
+        let path = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or("missing home")?
+            .join(".ssh/known_hosts");
+        Ok(Self {
+            original: read_hosts(&path)?,
+            path,
+        })
+    }
+
+    fn apply(&self, changes: &[Change]) -> Result<(), String> {
+        let mut updated = self.original.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        for change in changes {
+            let rows: Vec<_> = change.rows.iter().map(String::as_str).collect();
+            if rows.iter().any(|row| !seen.insert(*row)) {
+                return Err("overlapping host entries, review hosts separately".into());
+            }
+            updated = rotate(&updated, &rows, &change.blob)?;
+        }
+        let backup = save(&self.path, &self.original, &updated)?;
+        println!(
+            "Updated {} destination(s). Backup {}",
+            changes.len(),
+            backup.display()
+        );
+        Ok(())
+    }
+}
+
+enum Scan {
+    Unchanged(String),
+    Changed(Change),
+}
+
+struct Change {
+    host: String,
+    previous: Vec<(String, String)>,
+    next: String,
+    rows: Vec<String>,
+    blob: String,
+}
+
+impl Change {
+    fn show(&self) {
+        println!("  Changed · {}", self.host);
+        for (kind, fp) in &self.previous {
+            println!("  Old {kind} {fp}");
+        }
+        println!("  New ssh-ed25519 {}", self.next);
+    }
+}
+
+fn confirm(changes: &[Change], connect: bool) -> Result<bool, String> {
+    println!("Compare every new fingerprint with a trusted source such as the server console.");
+    let (answer, fingerprint) = if let [change] = changes {
+        let action = if connect {
+            "replace & connect"
+        } else {
+            "replace"
+        };
+        (
+            prompt(&format!(
+                "R + Enter to {action} ({} saved keys) or paste trusted SHA256 · Enter cancels",
+                change.rows.len()
+            ))?,
+            Some(change.next.as_str()),
+        )
+    } else {
+        (
+            prompt(&format!(
+                "R + Enter to replace all saved keys for {} changed destinations · Enter cancels",
+                changes.len()
+            ))?,
+            None,
+        )
+    };
+    Ok(approved(&answer, fingerprint))
+}
+
+fn scan(m: &Machine, path: &Path) -> Result<Scan, String> {
     let mut cmd = m.command(&None).ok_or("missing ssh")?;
     let _config = review_config(&mut cmd)?;
     let cfg = Command::new("/usr/bin/timeout")
@@ -509,11 +624,10 @@ fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
     } else {
         format!("[{}]:{port}", m.address)
     };
-    let original = read_hosts(&path)?;
     // -F resolves hashed entries without revealing or rewriting other hosts.
     let found = Command::new("/usr/bin/ssh-keygen")
         .args(["-F", &host, "-f"])
-        .arg(&path)
+        .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
     let matches = String::from_utf8_lossy(&found.stdout);
@@ -538,39 +652,28 @@ fn review(m: &Machine, check_only: bool) -> Result<bool, String> {
         let blob = fields.next().ok_or("missing key")?;
         previous.push((kind, fingerprint(kind, blob)?));
     }
-    if !m.jump.is_empty() && m.jump != "none" {
-        println!("  Checking {host} via {}", m.jump);
-    }
     let blob = candidate(&cmd)?;
     let next = fingerprint("ssh-ed25519", &blob)?;
     if previous.iter().any(|(_, fp)| fp == &next) {
-        println!("  Unchanged {next}");
-        return Ok(false);
+        return Ok(Scan::Unchanged(next));
     }
-    println!("Changed · {host} · {} saved keys", rows.len());
-    for (kind, fp) in previous {
-        println!("Old {kind} {fp}")
-    }
-    println!("New ssh-ed25519 {next}");
-    if check_only {
-        return Ok(false);
-    }
-    println!("Approval replaces all listed keys for {host}.");
-    println!("Compare the full new fingerprint with a trusted source, such as the server console.");
-    let answer = prompt(
-        "Type verified if it matches, paste the trusted SHA256 fingerprint, or press Enter to skip:",
-    )?;
-    if !approved(&answer, &next) {
-        return Err("key unchanged".into());
-    }
-    let updated = rotate(&original, &rows, &blob)?;
-    let backup = save(&path, &original, &updated)?;
-    println!("Updated {host}. Backup {}", backup.display());
-    Ok(true)
+    Ok(Scan::Changed(Change {
+        host,
+        next,
+        blob,
+        previous: previous
+            .into_iter()
+            .map(|(kind, fp)| (kind.to_owned(), fp))
+            .collect(),
+        rows: rows.into_iter().map(str::to_owned).collect(),
+    }))
 }
 
-fn approved(answer: &str, fingerprint: &str) -> bool {
-    answer == "verified" || (answer.starts_with("SHA256:") && answer == fingerprint)
+fn approved(answer: &str, fingerprint: Option<&str>) -> bool {
+    answer.eq_ignore_ascii_case("r")
+        || fingerprint.is_some_and(|fp| {
+            answer == "verified" || (answer.starts_with("SHA256:") && answer == fp)
+        })
 }
 
 // Preserve the first (possibly hashed) host label and all unrelated bytes.
@@ -657,10 +760,10 @@ mod tests {
     #[test]
     fn explicit_key_approval() {
         let next = "SHA256:example";
-        assert!(approved("verified", next));
-        assert!(approved(next, next));
+        assert!(approved("verified", Some(next)));
+        assert!(approved(next, Some(next)));
         for answer in ["", "yes", "review", "SHA256:exam", "SHA256:wrong"] {
-            assert!(!approved(answer, next));
+            assert!(!approved(answer, Some(next)));
         }
     }
 
