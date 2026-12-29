@@ -3603,3 +3603,179 @@ fn ns_37_the_runbook_picker_shows_first_and_runs_once() {
     choose("lab/check\rone line\r\x04", None, "one line");
     assert_eq!(wait_file(&marker), "one line\n");
 }
+
+#[test]
+fn sidebar_fleet_actions() {
+    let s = ssh_server("fleet-menu", "");
+    let mut a = attach(&s, hello(150, 40));
+    let config = include_str!("../../../examples/inventory.example.yaml").replacen(
+        "    hosts:",
+        "    kubernetes:\n      client: oc\n      context: lab-admin\n    hosts:",
+        1,
+    );
+    std::fs::write(s.dir.join("muster/inventory.yaml"), config).unwrap();
+    let oc = s.dir.join(".local/bin/oc");
+    std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+    std::fs::write(&oc, "#!/bin/sh\necho TEST-OC \"$@\"\n").unwrap();
+    std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o700)).unwrap();
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("b");
+    a.wait_for("demo-lab");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("demo-lab"))
+        .unwrap()
+        + 1;
+    let click = format!("\x1b[<2;4;{row}M\x1b[<2;4;{row}m");
+    a.keys(&click);
+    a.wait_for("Fleet dashboard");
+    a.keys("n");
+    a.wait_for("TEST-OC --context=lab-admin --namespace=default --request-timeout=12s get nodes");
+    a.keys("\r");
+    a.settle();
+    a.keys(&click);
+    a.wait_for("Open grid");
+    a.keys("g");
+    a.wait_for("master-0 rack-a02");
+    a.wait_for("worker-0 rack-a05");
+}
+
+#[test]
+fn fleet_menu_every_option() {
+    // Loopback refusal exercises the real OpenSSH error path without touching user hosts.
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    for key in [
+        "f", "h", "k", "i", "r", "t", "o", "n", "p", "c", "e", "d", "b", "g", "cancel",
+    ] {
+        eprintln!("checking fleet option {key}");
+        let s = ssh_server(&format!("menu-{key}"), "");
+        let mut a = attach(&s, hello(160, 40));
+        let config = format!(
+            "version: 1\nclusters:\n  lab:\n    port: {port}\n    kubernetes:\n      client: oc\n      context: fixture\n      kubeconfig: /tmp/fixture\n    hosts:\n      one:\n        machine: rack-a\n        address: 127.0.0.1\n        role: worker\n      two:\n        machine: rack-b\n        address: 127.0.0.1\n        role: control-plane\n"
+        );
+        std::fs::write(s.dir.join("muster/inventory.yaml"), config).unwrap();
+        std::fs::write(s.dir.join(".ssh/known_hosts"), "").unwrap();
+        std::fs::write(
+            s.dir.join("muster/runbooks.yaml"),
+            "lab/check: /bin/echo checked\n",
+        )
+        .unwrap();
+        let oc = s.dir.join(".local/bin/oc");
+        std::fs::create_dir_all(oc.parent().unwrap()).unwrap();
+        std::fs::write(
+            &oc,
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/queries"
+case "$*" in
+ *"get namespaces"*) printf 'NAME STATUS\napps Active\n' ;;
+ *"get pods"*) printf 'NAME READY STATUS\napi-0 1/1 Running\n' ;;
+ *) echo "fixture-result $*" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o700)).unwrap();
+        a.prefix("R");
+        a.wait_bar("config reloaded");
+        a.prefix("b");
+        a.wait_for("rack-a");
+        let row = a
+            .screen
+            .iter()
+            .position(|line| line.contains("lab"))
+            .unwrap()
+            + 1;
+        a.keys(&format!("\x1b[<2;4;{row}M\x1b[<2;4;{row}m"));
+        a.wait_for("Fleet dashboard");
+        assert!(!s.dir.join("queries").exists());
+        if key == "cancel" {
+            a.keys("\r");
+            a.settle();
+            assert!(!a.text().contains("Fleet dashboard"));
+            continue;
+        }
+        if key == "i" {
+            let y = a
+                .screen
+                .iter()
+                .position(|l| l.contains("i Inventory"))
+                .unwrap()
+                + 1;
+            a.keys(&format!("\x1b[<0;7;{y}M\x1b[<0;7;{y}m"));
+        } else {
+            a.keys(key);
+        }
+        match key {
+            "f" => {
+                a.wait_for("0/2 probes succeeded");
+                a.keys("r\r");
+                a.settle();
+                a.wait_for("Refresh");
+            }
+            "h" => {
+                a.wait_for("2 of 2 checks failed");
+                a.wait_for("lab/one");
+            }
+            "k" => {
+                a.wait_for("Skipped 2 failed checks");
+                assert_eq!(
+                    std::fs::read_to_string(s.dir.join(".ssh/known_hosts")).unwrap(),
+                    ""
+                );
+            }
+            "i" => {
+                a.wait_for("Address: 127.0.0.1");
+            }
+            "r" => {
+                a.wait_for("lab/two");
+                a.keys("control-plane\t\x07");
+                a.wait_for("FAKE-SSH");
+                assert_eq!(wait_file(&s.dir.join("ssh-args")).lines().count(), 1);
+            }
+            "t" => {
+                a.wait_for("2 lab/two");
+                a.wait_for("FAKE-SSH");
+            }
+            "g" => {
+                a.wait_for("FAKE-SSH");
+                a.settle();
+                assert_eq!(a.text().matches("FAKE-SSH").count(), 2, "{}", a.text());
+            }
+            "b" => {
+                a.wait_for("lab/check");
+                a.keys("\r");
+                a.wait_for("Type lab/check to execute");
+                a.keys("lab/check\r");
+                a.wait_for("Enter to close");
+            }
+            _ => {
+                if !matches!(key, "n" | "c") {
+                    a.wait_for("fixture · namespace");
+                    a.keys("\r");
+                }
+                a.wait_for(match key {
+                    "o" => "metrics pods",
+                    "p" => "api-0 1/1 Running",
+                    "d" => "-- nodes --",
+                    "n" => "get nodes",
+                    "c" => "get clusteroperators",
+                    "e" => "get events",
+                    _ => unreachable!(),
+                });
+                let calls = wait_file(&s.dir.join("queries"));
+                assert!(
+                    calls
+                        .lines()
+                        .all(|l| l.starts_with("--kubeconfig=/tmp/fixture --context=fixture "))
+                );
+                if key == "d" {
+                    assert_eq!(calls.lines().count(), 7);
+                }
+            }
+        }
+    }
+}
