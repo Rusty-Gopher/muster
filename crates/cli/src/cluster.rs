@@ -46,6 +46,27 @@ fn clean(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn query_hint(stderr: &[u8]) -> &'static str {
+    let message = String::from_utf8_lossy(stderr);
+    if message.contains("x509:") || message.contains("failed to verify certificate") {
+        "TLS certificate verification failed. Check the API endpoint and CA in the selected kubeconfig."
+    } else if message.contains("Unauthorized") || message.contains("must be logged in") {
+        "Check the credentials for this context."
+    } else if message.contains("Forbidden") {
+        "Check resource permissions for this context and namespace."
+    } else {
+        "Check context, access and client availability"
+    }
+}
+
+#[test]
+fn cluster_failure_hints_do_not_echo_client_output() {
+    assert!(query_hint(b"x509: private-error").starts_with("TLS"));
+    for input in ["x509:", "Forbidden", "Unauthorized", "unknown"] {
+        assert!(!query_hint(format!("{input} private-error").as_bytes()).contains("private-error"));
+    }
+}
+
 impl Target<'_> {
     pub fn command(&self, args: &[&str]) -> Result<Query, String> {
         let mut query = vec![self.client];
@@ -128,15 +149,11 @@ impl Target<'_> {
             .args(&query.argv)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
-            .stderr(if query.route.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start cluster query: {e}"))?;
-        // Read only to name an SSH failure; the text itself is never shown.
+        // Classify failures without echoing untrusted client or SSH output.
         let said = child.stderr.take().map(|pipe| {
             std::thread::spawn(move || {
                 let mut text = Vec::new();
@@ -166,9 +183,8 @@ impl Target<'_> {
             ));
         }
         if !status.success() {
-            return Err(format!(
-                "cluster query failed ({status}). Check context, access and client availability"
-            ));
+            let hint = query_hint(&said);
+            return Err(format!("cluster query failed ({status}). {hint}"));
         }
         Ok(clean(&data))
     }
@@ -240,19 +256,38 @@ impl Target<'_> {
         Ok(String::new())
     }
 
-    fn pick(&self) -> Result<String, String> {
+    pub fn pick(&self, context: Option<&str>, action: Option<&str>) -> Result<String, String> {
         if !rustix::termios::isatty(std::io::stdin()) || !rustix::termios::isatty(std::io::stdout())
         {
             return Err("picker needs a terminal".into());
         }
         let route = self.via.unwrap_or("local");
-        let text = self.read(&["contexts"])?;
-        let contexts: Vec<_> = text.lines().collect();
-        let Some(i) = table(&contexts, &format!("{route} · context"), true, false)? else {
-            return Ok(String::new());
+        let text;
+        let ctx = if let Some(ctx) = context {
+            ctx
+        } else {
+            text = self
+                .read(&["contexts"])
+                .map_err(|e| format!("{route}: cannot list contexts. {e}"))?;
+            let contexts: Vec<_> = text.lines().collect();
+            if contexts.is_empty() {
+                return Err(format!(
+                    "{route}: no contexts found. Choose a kubeconfig in inventory.yaml or use --kubeconfig."
+                ));
+            }
+            let Some(i) = table(&contexts, &format!("{route} · context"), true, false)? else {
+                return Ok(String::new());
+            };
+            contexts[i]
         };
-        let ctx = contexts[i];
-        let text = self.read(&[ctx, "default", "namespaces"])?;
+        if let Some(kind @ ("nodes" | "operators")) = action {
+            return self
+                .read(&[ctx, "default", kind])
+                .map(|out| format!("{route} · {ctx} · {kind}\n{out}"));
+        }
+        let text = self
+            .read(&[ctx, "default", "namespaces"])
+            .map_err(|e| format!("{route} · {ctx}: cannot list namespaces. {e}"))?;
         let names: Vec<_> = text
             .lines()
             .skip(1)
@@ -263,7 +298,7 @@ impl Target<'_> {
         };
         let ns = names[i];
         let title = format!("{route} · {ctx} / {ns}");
-        let actions = [
+        let mut actions = vec![
             "pods",
             "nodes",
             "deployments",
@@ -273,7 +308,14 @@ impl Target<'_> {
             "metrics pods",
             "diagnose",
         ];
-        while let Some(i) = table(&actions, &title, true, false)? {
+        if self.client == "oc" {
+            actions.push("operators");
+        }
+        let mut first = action.and_then(|a| actions.iter().position(|v| *v == a));
+        while let Some(i) = match first.take() {
+            Some(i) => Some(i),
+            None => table(&actions, &title, true, false)?,
+        } {
             let mut args = vec![ctx, ns];
             args.extend(actions[i].split_whitespace());
             // A failed read is shown; the picker stays open for another try.
@@ -339,7 +381,7 @@ pub fn target<'a, 'b>(args: &'b [&'a str]) -> (Target<'a>, &'b [&'a str]) {
 pub fn run(mode: &str, args: &[&str]) -> Result<String, String> {
     let (target, args) = target(args);
     match (mode, args) {
-        ("pick", []) => target.pick(),
+        ("pick", []) => target.pick(None, None),
         ("run", [_, _, "forward", ..]) => target.forward(args),
         ("run", [_, _, "follow", ..]) => target.follow(args),
         ("run", _) => target.read(args),

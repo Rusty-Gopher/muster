@@ -40,31 +40,162 @@ pub fn unchanged(id: &str, stamp: &str) -> Result<inventory::Inventory, String> 
     Ok(now)
 }
 
-pub fn menu(id: &str, stamp: &str) -> Result<String, String> {
-    if !inventory::qualified(id) && !muster_proto::valid_name(id) {
-        return Err("invalid inventory target".into());
-    }
-    if let Err(e) = unchanged(id, stamp) {
-        println!("{e}");
-        prompt("Enter to close")?;
-        return Ok(String::new());
-    }
-    let action = match prompt(&format!(
-        "{id} · [h] SSH health   [k] Review host keys   Enter cancels"
-    ))?
-    .as_str()
-    {
-        "h" => "health",
-        "k" => "keys",
-        _ => return Ok(String::new()),
-    };
-    if let Err(e) = unchanged(id, stamp).and_then(|hosts| check(&hosts, action, id, false, JOBS)) {
-        println!("{e}")
+pub fn menu(id: &str, stamp: &str, key: &str) -> Result<String, String> {
+    let result = unchanged(id, stamp).and_then(|hosts| {
+        let m = hosts
+            .iter()
+            .find(|(name, m)| name.as_str() == id || m.cluster == id)
+            .map(|(_, m)| m)
+            .ok_or(STALE)?;
+        let selection;
+        let action = if key == "menu" {
+            selection = prompt(&format!(
+                "{id} · [f] Fleet dashboard   [h] SSH health   [k] Review host keys   Enter cancels"
+            ))?;
+            if !matches!(selection.as_str(), "f" | "h" | "k") {
+                return Ok(None);
+            }
+            unchanged(id, stamp)?;
+            selection.as_str()
+        } else {
+            key
+        };
+        match action {
+            "h" | "k" => check(
+                &hosts,
+                if action == "h" { "health" } else { "keys" },
+                id,
+                false,
+                JOBS,
+            )
+            .map(Some),
+            "i" => Ok(Some(
+                hosts
+                    .values()
+                    .filter(|m| m.cluster == id)
+                    .map(|m| m.details().join("\n  "))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            )),
+            "f" => dashboard(id, Some(stamp)).map(|_| None),
+            "b" => {
+                // A confirmed runbook replaces its process. Keep the menu tab alive for output.
+                let status = Command::new("/proc/self/exe")
+                    .args(["runbook", "pick", id])
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                Ok(Some(format!("Runbook picker finished ({status})")))
+            }
+            "o" | "n" | "p" | "c" | "e" | "d" => {
+                let k = m.kubernetes.as_ref();
+                let target = crate::cluster::Target {
+                    client: k.map_or("oc", |k| k.client.as_str()),
+                    via: k.and_then(|k| k.via.as_deref()),
+                    config: k.and_then(|k| k.kubeconfig.as_deref()),
+                };
+                let kind = match action {
+                    "n" => Some("nodes"),
+                    "p" => Some("pods"),
+                    "c" => Some("operators"),
+                    "e" => Some("events"),
+                    "d" => Some("diagnose"),
+                    _ => None,
+                };
+                if action == "c" && target.client != "oc" {
+                    return Err("Cluster operators require oc".into());
+                }
+                target
+                    .pick(k.and_then(|k| k.context.as_deref()), kind)
+                    .map(|out| (!out.is_empty()).then_some(out))
+            }
+            _ => Err("Unknown fleet action".into()),
+        }
+    });
+    match result {
+        Ok(None) => return Ok(String::new()),
+        Ok(Some(out)) => println!("{out}"),
+        Err(e) => println!("{e}"),
     }
     prompt("Enter to close")?;
     Ok(String::new())
 }
 
+fn metrics(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut fields = text.lines().last().unwrap_or("").split_ascii_whitespace();
+    let valid = fields.next() == Some("muster");
+    let values: [String; 3] = std::array::from_fn(|_| {
+        fields
+            .next()
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|v| valid && *v <= 100)
+            .map_or_else(|| "-".into(), |v| format!("{v}%"))
+    });
+    format!("{:>5} {:>5} {:>5}", values[0], values[1], values[2])
+}
+
+pub fn dashboard(id: &str, stamp: Option<&str>) -> Result<String, String> {
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    loop {
+        let hosts = match stamp {
+            Some(s) => unchanged(id, s)?,
+            None => inventory::load()?,
+        };
+        let chosen: Vec<_> = hosts
+            .iter()
+            .filter(|(name, m)| name.as_str() == id || m.cluster == id)
+            .collect();
+        if chosen.is_empty() {
+            return Err("unknown inventory target".into());
+        }
+        if interactive {
+            print!("\x1b[2J\x1b[H");
+        }
+        println!(
+            "Fleet · {id} · {} hosts · Linux snapshot\n{:<16} {:<15} {:>5} {:>5} {:>5} {:>8}  SSH",
+            chosen.len(),
+            "HOST",
+            "ROLE",
+            "CPU",
+            "RAM",
+            "/var",
+            "TOTAL"
+        );
+        let mut connected = 0;
+        each(
+            &chosen,
+            JOBS,
+            |(_, m)| {
+                let start = Instant::now();
+                let (ok, label, data) = ssh_sample(m, include_str!("metrics.sh"))
+                    .unwrap_or_else(|e| (false, e, vec![]));
+                (
+                    ok,
+                    label,
+                    metrics(if ok { &data } else { &[] }),
+                    start.elapsed().as_millis(),
+                )
+            },
+            |(_, m), (ok, label, values, ms)| {
+                connected += usize::from(ok);
+                println!("{:<16} {:<15} {values} {ms:>6}ms  {label}", m.name, m.role);
+            },
+        );
+        println!(
+            "\n{connected}/{} probes succeeded · total includes 1s CPU sample · - unavailable",
+            chosen.len()
+        );
+        if !interactive || prompt("[r] Refresh   Enter to close")? != "r" {
+            return Ok(String::new());
+        }
+    }
+}
+
+#[test]
+fn format_probe_only_accepts_percentages() {
+    assert_eq!(metrics(b"banner\nmuster 12 100 0\n"), "  12%  100%    0%");
+    assert_eq!(metrics(b"muster 101 - \x1b[2J"), "    -     -     -");
+}
 // Only system OpenSSH and an independently probed destination can trigger review.
 pub fn connect(id: &str, stamp: &str, argv: &[&str]) -> Result<String, String> {
     let machine = unchanged(id, stamp)?.remove(id).ok_or(STALE)?;
@@ -248,18 +379,27 @@ pub fn read_only(m: &Machine) -> Result<ReadOnly, String> {
 }
 
 fn health(m: &Machine) -> Result<(bool, String), String> {
+    ssh_sample(m, "true").map(|(ok, label, _)| (ok, label))
+}
+fn ssh_sample(m: &Machine, command: &str) -> Result<(bool, String, Vec<u8>), String> {
     let route = read_only(m)?;
     // In the foreground, so Ctrl+C also reaches the connection.
     let mut child = Command::new("/usr/bin/timeout")
         .args(["--foreground", "-k", "1", "8"])
         .args(&route.argv)
-        .arg("true")
+        .arg(command)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    let output = child.stdout.take().ok_or("missing SSH output")?;
+    let data = std::thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = output.take(4096).read_to_end(&mut data);
+        data
+    });
     let mut bytes = Vec::new();
     child
         .stderr
@@ -272,6 +412,7 @@ fn health(m: &Machine) -> Result<(bool, String), String> {
     Ok((
         status.success(),
         explain(m, status.code(), &String::from_utf8_lossy(&bytes)),
+        data.join().unwrap_or_default(),
     ))
 }
 

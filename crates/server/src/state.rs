@@ -342,10 +342,41 @@ pub enum Ui {
     Menu {
         x: u16,
         y: u16,
-        items: &'static [Action],
+        items: Vec<MenuItem>,
         sel: usize,
     },
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Action(Action),
+    Fleet(String, &'static str),
+}
+impl MenuItem {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Action(a) => menu_label(*a),
+            Self::Fleet(_, label) => label,
+        }
+    }
+}
+const FLEET_MENU: &[&str] = &[
+    "Cancel",
+    "f Fleet dashboard",
+    "h SSH health",
+    "k Review host keys",
+    "i Inventory",
+    "g Open grid",
+    "t Open tabs",
+    "r Filter by role",
+    "o Cluster explorer",
+    "n Nodes",
+    "p Pods",
+    "c Operators",
+    "e Events",
+    "d Diagnostics",
+    "b Runbooks",
+];
 
 pub const TAB_MENU: &[Action] = &[
     Action::RenameTab,
@@ -1205,13 +1236,21 @@ impl State {
                 }
             }
             Ui::Menu { x, y, items, sel } => {
+                if let Key::Char(c) = key
+                    && let Some(item) = items.iter().find(|item| {
+                        matches!(item, MenuItem::Fleet(_, label) if label.starts_with(c) && label.as_bytes()[1] == b' ')
+                    })
+                {
+                    self.select_menu(item, spawn, fx);
+                    return;
+                }
                 let last = items.len().saturating_sub(1);
                 let sel = match key {
                     Key::Up | Key::Char('k') => sel.saturating_sub(1),
                     Key::Down | Key::Char('j') => (sel + 1).min(last),
                     Key::Enter => {
                         if let Some(a) = items.get(sel) {
-                            self.run(*a, spawn, fx);
+                            self.select_menu(a, spawn, fx);
                         }
                         return;
                     }
@@ -2172,12 +2211,77 @@ impl State {
         }
     }
 
+    fn fleet_current(&self, id: &str) -> bool {
+        crate::inventory::load().is_ok_and(|now| {
+            crate::inventory::stamp(&now, id) == crate::inventory::stamp(&self.config.inventory, id)
+        })
+    }
+    fn fleet_tab(&mut self, id: &str, action: &str, spawn: Spawn) {
+        let program = vec![
+            "/proc/self/exe".into(),
+            "__fleet_review".into(),
+            id.to_owned(),
+            crate::inventory::stamp(&self.config.inventory, id),
+            action.into(),
+        ];
+        if let Err(e) = self.open_tab(
+            Launch {
+                program: Some(program),
+                ..Launch::default()
+            },
+            Some(format!("Fleet {id}")),
+            spawn,
+        ) {
+            self.message = Some(e);
+        }
+    }
+    fn select_menu(&mut self, item: &MenuItem, spawn: Spawn, fx: &mut Vec<Effect>) {
+        match item {
+            MenuItem::Action(a) => self.run(*a, spawn, fx),
+            MenuItem::Fleet(id, label) => {
+                let key = &label[..1];
+                match key {
+                    "C" => (),
+                    "g" | "t" | "r" => {
+                        if !self.fleet_current(id) {
+                            self.fleet_tab(id, "menu", spawn);
+                            return;
+                        }
+                        let all: Vec<_> = self
+                            .config
+                            .inventory
+                            .iter()
+                            .filter(|(_, m)| m.cluster == *id)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        if key == "r" {
+                            self.ui = Ui::Hosts {
+                                all,
+                                selected: vec![],
+                                details: false,
+                                filter: String::new(),
+                                sel: 0,
+                            };
+                            return;
+                        }
+                        let layout = if key == "g" { "grid" } else { "tabs" };
+                        if let Err(e) = crate::inventory::tabs(&all, layout)
+                            .and_then(|tabs| self.add_workspace(id, &tabs, false, spawn))
+                        {
+                            self.message = Some(e);
+                        }
+                    }
+                    _ => self.fleet_tab(id, key, spawn),
+                }
+            }
+        }
+    }
     fn open_menu(&mut self, x: u16, y: u16, items: &'static [Action]) {
         self.last_click = None;
         self.ui = Ui::Menu {
             x,
             y,
-            items,
+            items: items.iter().copied().map(MenuItem::Action).collect(),
             sel: 0,
         };
     }
@@ -2238,7 +2342,7 @@ impl State {
             if down {
                 self.ui = Ui::Normal;
                 if let (0, Some(a)) = (m.button, row.and_then(|r| items.get(r))) {
-                    self.run(*a, spawn, fx);
+                    self.select_menu(a, spawn, fx);
                 }
             } else if m.button & 32 != 0 {
                 let sel = row.unwrap_or(sel);
@@ -2340,30 +2444,20 @@ impl State {
                     .into_iter()
                     .find(|(y, _)| *y == usize::from(m.y))
             {
-                let program = vec![
-                    "/proc/self/exe".into(),
-                    "__fleet_review".into(),
-                    id.to_owned(),
-                    crate::inventory::stamp(&self.config.inventory, id),
-                ];
-                if self.workspaces[self.ws].tabs.len() >= MAX_TABS {
-                    self.message = Some("workspace tab limit reached".into());
-                } else if self.room(0, 1) {
-                    match spawn(
-                        self,
-                        Launch {
-                            program: Some(program),
-                            ..Launch::default()
-                        },
-                    ) {
-                        Ok(pane) => {
-                            let w = &mut self.workspaces[self.ws];
-                            w.active += 1;
-                            w.tabs.insert(w.active, Tab::new(pane));
-                            self.relayout();
-                        }
-                        Err(e) => self.message = Some(format!("cannot review fleet: {e}")),
-                    }
+                let id = id.to_owned();
+                if id.contains('/') || !self.fleet_current(&id) {
+                    self.fleet_tab(&id, "menu", spawn);
+                } else {
+                    self.last_click = None;
+                    self.ui = Ui::Menu {
+                        x: m.x,
+                        y: m.y,
+                        items: FLEET_MENU
+                            .iter()
+                            .map(|label| MenuItem::Fleet(id.clone(), label))
+                            .collect(),
+                        sel: 0,
+                    };
                 }
                 return;
             }

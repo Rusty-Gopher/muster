@@ -10,7 +10,15 @@ pub type Inventory = BTreeMap<String, Machine>;
 type Fields = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kubernetes {
+    pub client: String,
+    pub via: Option<String>,
+    pub context: Option<String>,
+    pub kubeconfig: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
+    pub kubernetes: Option<Kubernetes>,
     pub name: String,
     pub cluster: String,
     pub machine: String,
@@ -116,7 +124,39 @@ impl Machine {
             "{cluster}/{name} {machine} {role} {address} {site} {environment} {tags} {user}"
         )
         .to_ascii_lowercase();
+        let kubernetes = if f.contains_key("kubernetes") {
+            let client = f.get("client").map(String::as_str).unwrap_or("oc");
+            if !matches!(client, "oc" | "kubectl")
+                || f.get("via").is_some_and(|v| !valid_name(v))
+                || f.get("context").is_some_and(|v| {
+                    v.len() > 253
+                        || !v.as_bytes()[0].is_ascii_alphanumeric()
+                        || !v
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-:@/".contains(&b))
+                })
+                || f.get("kubeconfig").is_some_and(|v| {
+                    v.len() > 512
+                        || !v.starts_with('/')
+                        || v.split('/').any(|p| p == "..")
+                        || !v
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+                })
+            {
+                return Err(format!("invalid kubernetes settings for {cluster}"));
+            }
+            Some(Kubernetes {
+                client: client.into(),
+                via: f.get("via").map(|v| format!("{cluster}/{v}")),
+                context: f.get("context").cloned(),
+                kubeconfig: f.get("kubeconfig").cloned(),
+            })
+        } else {
+            None
+        };
         Ok(Self {
+            kubernetes,
             name: name.into(),
             cluster: cluster.into(),
             machine,
@@ -189,6 +229,7 @@ pub fn parse(text: &str) -> Result<Inventory, String> {
     let mut cluster = String::new();
     let mut host = String::new();
     let mut header = 0;
+    let mut in_kube = false;
     for (i, line) in text.lines().enumerate() {
         let bad = || format!("inventory.yaml line {}: invalid or duplicate field", i + 1);
         if line.len() > 1024 || line.contains('\t') {
@@ -201,7 +242,32 @@ pub fn parse(text: &str) -> Result<Inventory, String> {
         let indent = line.len() - line.trim_start().len();
         let (key, value) = line.trim_start().split_once(':').ok_or_else(bad)?;
         let value = value.trim();
+        if indent <= 4 {
+            in_kube = false;
+        }
         match (indent, key, value) {
+            (4, "kubernetes", "") => {
+                let d = defaults
+                    .get_mut(&cluster)
+                    .filter(|d| !d.contains_key("hosts"))
+                    .ok_or_else(bad)?;
+                if d.insert("kubernetes".into(), String::new()).is_some() {
+                    return Err(bad());
+                }
+                in_kube = true;
+            }
+            (6, k @ ("client" | "via" | "context" | "kubeconfig"), v)
+                if in_kube && !v.is_empty() =>
+            {
+                if defaults
+                    .get_mut(&cluster)
+                    .ok_or_else(bad)?
+                    .insert(k.into(), v.into())
+                    .is_some()
+                {
+                    return Err(bad());
+                }
+            }
             (0, "version", "1") if header == 0 => header = 1,
             (0, "clusters", "") if header == 1 => header = 2,
             (2, c, "") if header == 2 && valid_name(c) && defaults.len() < 128 => {
@@ -274,6 +340,13 @@ pub fn parse(text: &str) -> Result<Inventory, String> {
     if result.is_empty() || used.len() != defaults.len() {
         return Err("inventory has an empty cluster or no machines".into());
     }
+    for m in result.values() {
+        if let Some(via) = m.kubernetes.as_ref().and_then(|k| k.via.as_ref())
+            && !result.contains_key(via)
+        {
+            return Err(format!("unknown kubernetes host {via}"));
+        }
+    }
     Ok(result)
 }
 
@@ -325,5 +398,21 @@ mod tests {
         ] {
             assert!(parse(&SAMPLE.replace(old, new)).is_err(), "{new}");
         }
+    }
+}
+
+#[test]
+fn cluster_kubernetes_route() {
+    let yaml = "version: 1\nclusters:\n  lab:\n    kubernetes:\n      client: oc\n      via: jump\n      kubeconfig: /etc/okd/config\n      context: admin@site/okd\n    hosts:\n      jump:\n        machine: gateway\n        address: example.invalid\n        role: management";
+    let hosts = parse(yaml).unwrap();
+    let k = hosts["lab/jump"].kubernetes.as_ref().unwrap();
+    assert_eq!(k.via.as_deref(), Some("lab/jump"));
+    for (from, to) in [
+        ("via: jump", "via: unknown"),
+        ("client: oc", "client: bash"),
+        ("/etc/okd/config", "/etc/../config"),
+        ("admin@site/okd", "bad;command"),
+    ] {
+        assert!(parse(&yaml.replace(from, to)).is_err());
     }
 }

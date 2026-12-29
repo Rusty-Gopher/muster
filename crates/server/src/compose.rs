@@ -1129,7 +1129,7 @@ pub fn compose(s: &State) -> Screen {
                     (t.bar_fg, t.bar_bg)
                 };
                 fill(line, left, left + width, bg);
-                put(line, left + 2, crate::state::menu_label(*a), fg, bg, 0);
+                put(line, left + 2, a.label(), fg, bg, 0);
             }
         }
         _ => {}
