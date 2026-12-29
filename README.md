@@ -3,7 +3,7 @@
 A Linux terminal multiplexer for local shells, SSH hosts and Kubernetes. Detach and reconnect without stopping your work.
 
 - **Workspaces** — Group tabs by project and split them into panes.
-- **SSH** — Open a fleet in a grid, duplicate a connection or [review changed host keys](GUIDE.md#review-a-rebuilt-cluster) together.
+- **SSH** — Right-click a cluster to check CPU, memory and disk usage, open a grid or [review changed host keys](GUIDE.md#review-a-rebuilt-cluster) together.
 - **Kubernetes and OpenShift** — Find failing pods, inspect logs and check cluster health.
 - **Coding agents** — Jump to the agent waiting for your input.
 - **Incidents** — Preview, then open cluster checks and SSH hosts in one workspace.
@@ -13,7 +13,7 @@ A Linux terminal multiplexer for local shells, SSH hosts and Kubernetes. Detach 
 
 ## Quick start
 
-[Download v0.12.0 for Ubuntu 24.04+ or Debian 13+ (amd64)](https://github.com/Rusty-Gopher/muster/releases/download/v0.12.0/muster_0.12.0-1_amd64.deb) · [Verify and install](GUIDE.md#install) · [Portable Linux archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.12.0/muster-v0.12.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.12.0/SHA256SUMS)
+[Download v0.13.0 for Ubuntu 24.04+ or Debian 13+ (amd64)](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster_0.13.0-1_amd64.deb) · [Verify and install](GUIDE.md#install) · [Portable Linux archive](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster-v0.13.0-linux-x86_64.tar.gz) · [Checksums](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/SHA256SUMS)
 
 From a terminal outside Muster, run one of these commands.
 

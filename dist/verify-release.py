@@ -32,7 +32,7 @@ def build(root):
     sample = Path("examples/inventory.example.yaml")
     (root / "examples").mkdir()
     shutil.copyfile(sample, root / sample)
-    if digest(root / sample) != "8d58b625c70ae51e42a00da0aeb5cf192fa7adeb59d3adeb5fa7beb3c7f9d142":
+    if digest(root / sample) != "88fd8a632e6245ad43376c00ca36439bfbb708267d4e7ff8a6215a8eac88941d":
         raise SystemExit("Review the example inventory for private data before packaging")
     cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = f"--remap-path-prefix={root}=/build --remap-path-prefix={cargo}=/cargo"

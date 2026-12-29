@@ -14,7 +14,7 @@ _muster() {
         inventory) COMPREPLY=($(compgen -W "init validate list show" -- "$cur")) ;;
         sessions) COMPREPLY=($(compgen -W "list new" -- "$cur")) ;;
         runbook) COMPREPLY=($(compgen -W "list pick show run" -- "$cur")) ;;
-        fleet) COMPREPLY=($(compgen -W "list open health keys" -- "$cur")) ;;
+        fleet) COMPREPLY=($(compgen -W "list open dashboard health keys" -- "$cur")) ;;
         kube) COMPREPLY=($(compgen -W "plan pick run" -- "$cur")) ;;
         --layout) COMPREPLY=($(compgen -W "tabs grid horizontal vertical" -- "$cur")) ;;
         template) COMPREPLY=($(compgen -W "new show" -- "$cur")) ;;

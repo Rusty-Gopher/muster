@@ -7,6 +7,12 @@ clusters:
     site: west
     jump_host: gateway.example.invalid
     user: operator
+    # Optional cluster access settings for the sidebar
+    # kubernetes:
+    #   client: oc
+    #   via: provisioner
+    #   kubeconfig: /home/admin/cluster/auth/kubeconfig
+    #   context: admin
     hosts:
       provisioner:
         machine: rack-a01

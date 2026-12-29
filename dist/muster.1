@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-29" "muster 0.12.0" "User Commands"
+.TH MUSTER 1 "2026-12-29" "muster 0.13.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -19,6 +19,9 @@ can.
 .TP
 .B inventory init|validate|list|show
 Manage the private inventory in ~/.config/muster/inventory.yaml.
+.TP
+.B fleet dashboard CLUSTER[/HOST]
+Show Linux CPU, memory and /var usage over SSH. Type r and Enter to refresh.
 .TP
 .B fleet health CLUSTER[/HOST] [--jobs N]
 Test SSH access on up to N hosts at once, from 1 to 32. The default is 8.

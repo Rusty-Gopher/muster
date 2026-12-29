@@ -4,21 +4,21 @@
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.12.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.12.0/muster_0.12.0-1_amd64.deb) to Downloads, then verify and install it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.13.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster_0.13.0-1_amd64.deb) and its [checksum file](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster_0.13.0-1_amd64.deb.sha256) to Downloads, then verify and install it.
 
 ```sh
 cd "$HOME/Downloads" &&
-echo '6854ea9712cee32b310120b8e32112af49a71bdbcd42fff8536cbbeb497ef7a4  muster_0.12.0-1_amd64.deb' | sha256sum -c - &&
-sudo apt install ./muster_0.12.0-1_amd64.deb
+sha256sum -c muster_0.13.0-1_amd64.deb.sha256 &&
+sudo apt install ./muster_0.13.0-1_amd64.deb
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.12.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.13.0 muster
 ```
 
-[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.12.0)
+[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.13.0)
 
 ## Start Muster
 
@@ -314,10 +314,52 @@ Press **Ctrl+B**, then **u**, or right-click a tab and choose **Duplicate SSH ta
 This opens a second connection to the focused pane’s destination. Running
 commands, remote working directories and environment changes stay in the original shell.
 
-Right-click an inventory host or cluster in the sidebar. Choose **h** to test
-SSH or **k** to review host keys. Press Enter to cancel. From a shell, use
+Right-click a cluster in the sidebar. Click an action or press its letter.
+Escape dismisses the menu. Right-click a single host for its dashboard,
+SSH health and key review prompts.
+
+| Key | Cluster action |
+| --- | --- |
+| f | Fleet dashboard |
+| h / k / i | SSH health, key review or inventory |
+| g / t | Open new SSH connections in a grid or tabs |
+| r | Filter cluster hosts by role or other details, mark with Tab, then Ctrl+G for a grid |
+| o / n / p | Cluster explorer, nodes or pods |
+| c / e / d | OpenShift operators, events or diagnostics |
+| b | Search runbooks by cluster name |
+
+Inside Muster, use the sidebar for grids and tabs. Run `muster fleet open`
+from a separate terminal. Dashboard and health commands work in a local
+Muster pane too.
+
+The dashboard uses strict batch SSH and a fixed Linux shell script. Each
+row shows CPU busy time over one second, memory usage from MemAvailable,
+and usage of the filesystem containing /var. This covers writable storage
+on CoreOS systems with an immutable root. Total time includes SSH setup
+and sampling. A dash means unavailable. Type **r** and Enter to refresh,
+or just Enter to close. Noninteractive runs print one snapshot.
+
+The explorer defaults to local oc and asks you to choose a context.
+To associate a cluster with a client, add an optional block before
+`hosts` in inventory.yaml, then reload with Ctrl+B R.
+
+```yaml
+    kubernetes:
+      client: oc
+      via: provisioner
+      kubeconfig: /home/admin/cluster/auth/kubeconfig
+      context: admin
+```
+
+All four fields are optional. Use oc or kubectl. Omit via for a local
+client, or name a host in this cluster. The absolute kubeconfig path
+belongs to that machine. Only use trusted kubeconfigs. Omit context
+to choose interactively. The standalone kube picker keeps its own flags.
+
+From a local shell, use
 
 ```sh
+muster fleet dashboard demo-lab
 muster fleet health demo-lab
 muster fleet keys demo-lab/master-0
 muster fleet keys demo-lab
@@ -432,7 +474,7 @@ characters. The file must belong to you and deny group and other writes.
 
 ## Cluster checks
 
-Only an explicit `kube pick` or `kube run` starts a cluster client. Starting
+Sidebar cluster actions, `kube pick` and `kube run` can start a cluster client. Starting
 Muster, opening an inventory or moving the selection makes no cluster requests.
 Use a trusted client and kubeconfig. Clients can run configured credential
 helpers. Local clients are found in `~/.local/bin`, `/usr/local/bin`,
