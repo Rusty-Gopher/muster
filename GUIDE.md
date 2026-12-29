@@ -327,13 +327,35 @@ Health runs the remote command `true` using system OpenSSH in batch mode
 with strict host checking. Times include authentication and command startup.
 Each host has eight seconds to answer and eight hosts are checked at once. Use
 `--jobs N` for 1 to 32. Results appear as they arrive and the command fails if
-any host does. Ctrl+C stops every check. Host keys are always reviewed one at a time. For periodic
+any host does. Ctrl+C stops every check. For periodic
 checks, run `watch -n 60 muster fleet health demo-lab` and stop with Ctrl+C.
 OpenSSH still reads your configuration, including jump host settings.
 
-After an inventory SSH failure (exit 255) using system OpenSSH,
-type `review` to check for changed keys. Other failures can produce the same
-exit code. Review uses the same inventory route as login. Set `jump_host`
+### Connect after a rebuild
+
+Open an inventory host as usual. For a known Ed25519 host, Muster makes
+one extra read-only SSH connection before interactive system OpenSSH login.
+If the key changed, compare the full new SHA256 fingerprint with the one
+from the machine console. **Press R, then Enter** to replace the saved keys
+and connect with strict checking. You can also paste the trusted fingerprint
+and press Enter. **Enter alone cancels** without connecting or writing.
+Authentication failures no longer trigger key review.
+
+First connections, unsupported configurations and failed probes go through
+normal OpenSSH, so you may still see its warnings. For older entries without
+an Ed25519 key, use the explicit review below.
+
+### Review a rebuilt cluster
+
+Right-click the cluster and choose **k**, or run `muster fleet keys demo-lab`.
+Muster scans destinations in turn and groups the changed fingerprints.
+Verify **every** new fingerprint independently. Press **R**, then **Enter**
+once to replace all listed changes together. Failed checks are skipped and
+reported as errors. To approve only some hosts, cancel with Enter and run
+`muster fleet keys demo-lab/master-0` for each verified host. Fleet review
+does not start login sessions.
+
+Review uses the same inventory route as login. Set `jump_host`
 once per cluster or override it on a host. Set `jump_host: none` for a
 direct connection when the cluster uses a gateway.
 
@@ -365,15 +387,11 @@ already be trusted, allow SSH forwarding and support noninteractive login.
 It needs no shell or helper.
 If the gateway fails, Muster never retries directly or replaces gateway keys.
 
-**Verify the new fingerprint through a trusted channel**, such as the machine
-console. A scan alone cannot establish identity. Compare the full fingerprint and
-type `verified` if it matches. You can also paste the complete SHA256 fingerprint
-from that channel for Muster to compare. Press Enter to leave trust unchanged.
-Approval replaces **all listed keys for that address and port** with the
-verified Ed25519 key. Muster saves a private `known_hosts.muster-*.bak` next
-to `~/.ssh/known_hosts` before replacing the file. The SSH failure prompt
-retries once with strict checking. The fleet command reviews each host separately
-and leaves connections alone.
+A scan alone cannot establish identity. Approval replaces all listed keys
+for each changed address and port with its verified Ed25519 key. Muster
+saves one private `known_hosts.muster-*.bak` next to `~/.ssh/known_hosts`
+before replacing the file. If the inventory target or saved keys change
+during review, start again.
 
 Use OpenSSH directly for first connections, changed gateway keys, aliases
 that rewrite the destination, shared entries, certificate authorities and custom

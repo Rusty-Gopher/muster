@@ -3,7 +3,7 @@
 A Linux terminal multiplexer for local shells, SSH hosts and Kubernetes. Detach and reconnect without stopping your work.
 
 - **Workspaces** — Group tabs by project and split them into panes.
-- **SSH** — Open a fleet in a grid, duplicate a connection or review changed host keys.
+- **SSH** — Open a fleet in a grid, duplicate a connection or [review changed host keys](GUIDE.md#review-a-rebuilt-cluster) together.
 - **Kubernetes and OpenShift** — Find failing pods, inspect logs and check cluster health.
 - **Coding agents** — Jump to the agent waiting for your input.
 - **Incidents** — Preview, then open cluster checks and SSH hosts in one workspace.

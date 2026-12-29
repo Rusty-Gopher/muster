@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-28" "muster 0.11.1" "User Commands"
+.TH MUSTER 1 "2026-12-29" "muster 0.12.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -25,7 +25,7 @@ Test SSH access on up to N hosts at once, from 1 to 32. The default is 8.
 Exits non-zero if any host fails.
 .TP
 .B fleet keys CLUSTER[/HOST] [--check]
-Review keys through the inventory route. Use --check to display fingerprints without updating trust. Verify each replacement fingerprint independently.
+Review keys through the inventory route. Use --check to display fingerprints without updating trust. Verify each replacement fingerprint independently. After independent verification, type R and press Enter to replace all listed changes together. Enter alone cancels. Interactive inventory login also offers replacement before connecting when a saved Ed25519 key changes.
 .TP
 .B runbook list [FILTER]|pick [FILTER]|show NAME|run NAME
 Search, preview or explicitly run local commands from ~/.config/muster/runbooks.yaml.
