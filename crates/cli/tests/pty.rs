@@ -690,6 +690,18 @@ fn tr_11_wheel_goes_to_a_full_screen_program() {
 }
 
 #[test]
+fn workspace_menu_creates_immediately() {
+    let s = server_with("ws-menu", "");
+    let mut a = attach(&s, hello(100, 30));
+    a.wait_for("WORKSPACES");
+    a.keys("\x1b[<2;5;2M\x1b[<2;5;2m");
+    a.wait_for("New workspace");
+    a.keys("\x1b[<0;9;6M\x1b[<0;9;6m");
+    a.wait_for(" ws 2");
+    assert!(list(&s).contains("ws 2 (current)"));
+}
+
+#[test]
 fn fr_09_sidebar_lists_workspaces_and_a_click_selects() {
     let s = server_with("fr09", "");
     let mut a = attach(&s, hello(100, 30));
@@ -849,6 +861,7 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
 
     a.keys("\x1b[<2;15;1M\x1b[<2;15;1m");
     a.wait_for("Rename tab");
+    assert!(a.screen[1].contains("╭──") && a.screen[8].contains("──╯"));
     assert!(a.text().contains("Move left") && a.text().contains("Close tab"));
     assert_eq!(list(&s), "main (current)\n  1 notes\n  2 shell *\n");
     a.keys("\x1b");
@@ -856,12 +869,12 @@ fn fr_04_tab_row_click_selects_and_plus_opens_a_tab() {
     assert!(!a.text().contains("Close tab"));
     a.keys("\x1b[<2;15;1M\x1b[<2;15;1m");
     a.wait_for("Close tab");
-    a.keys("\x1b[<0;15;3M\x1b[<0;15;3m");
+    a.keys("\x1b[<0;17;4M\x1b[<0;17;4m");
     a.settle();
     assert_eq!(list(&s), "main (current)\n  1 shell *\n  2 notes\n");
     a.keys("\x1b[<2;4;1M\x1b[<2;4;1m");
     a.wait_for("Close tab");
-    a.keys("\x1b[<35;8;6M\r");
+    a.keys("\x1b[<35;8;7M\r");
     a.settle();
     assert_eq!(list(&s), "main (current)\n  1 notes *\n");
     a.prefix("c");
@@ -2395,9 +2408,42 @@ fn theme_picker_creates_missing_config_and_rejects_bad_edits() {
 }
 
 #[test]
+fn fleet_visibility_follows_each_attachment() {
+    let s = ssh_server("fleet-view", "");
+    std::fs::write(
+        s.dir.join("muster/inventory.yaml"),
+        include_str!("../../../examples/inventory.example.yaml"),
+    )
+    .unwrap();
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(130, 30)
+        },
+    );
+    a.prefix("R");
+    a.wait_for("demo-lab");
+    assert!(a.text().contains("CLUSTERS ─"));
+    drop(a);
+    let mut b = attach(&s, hello(130, 30));
+    b.wait_for("WORKSPACES");
+    assert!(!b.text().contains("demo-lab"));
+    b.prefix("s");
+    b.wait_for("demo-lab");
+    assert!(!s.dir.join("ssh-args").exists());
+}
+
+#[test]
 fn inventory_jump_picker_reload_and_grid() {
     let s = ssh_server("fleet", "");
-    let mut a = attach(&s, hello(130, 30));
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(130, 30)
+        },
+    );
     let path = s.dir.join("muster/inventory.yaml");
     std::fs::write(
         &path,
@@ -2406,7 +2452,6 @@ fn inventory_jump_picker_reload_and_grid() {
     .unwrap();
     a.prefix("R");
     a.wait_bar("config reloaded");
-    a.prefix("b");
     a.wait_for("demo-lab");
     let row = a
         .screen
@@ -3026,8 +3071,13 @@ fn ns_31_an_edited_inventory_starts_nothing_until_it_is_reloaded() {
         dir: c.0.clone(),
         child,
     });
-    let mut a = attach(&s, hello(140, 40));
-    a.prefix("b");
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(140, 40)
+        },
+    );
     a.wait_for("demo-lab");
     let row = |a: &Client, name: &str| a.screen.iter().position(|l| l.contains(name)).unwrap() + 1;
     let edits = [
@@ -3607,7 +3657,13 @@ fn ns_37_the_runbook_picker_shows_first_and_runs_once() {
 #[test]
 fn sidebar_fleet_actions() {
     let s = ssh_server("fleet-menu", "");
-    let mut a = attach(&s, hello(150, 40));
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(150, 40)
+        },
+    );
     let config = include_str!("../../../examples/inventory.example.yaml").replacen(
         "    hosts:",
         "    kubernetes:\n      client: oc\n      context: lab-admin\n    hosts:",
@@ -3620,7 +3676,6 @@ fn sidebar_fleet_actions() {
     std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o700)).unwrap();
     a.prefix("R");
     a.wait_bar("config reloaded");
-    a.prefix("b");
     a.wait_for("demo-lab");
     let row = a
         .screen
@@ -3653,7 +3708,13 @@ fn fleet_menu_every_option() {
     ] {
         eprintln!("checking fleet option {key}");
         let s = ssh_server(&format!("menu-{key}"), "");
-        let mut a = attach(&s, hello(160, 40));
+        let mut a = attach(
+            &s,
+            Hello {
+                show_fleet: true,
+                ..hello(160, 40)
+            },
+        );
         let config = format!(
             "version: 1\nclusters:\n  lab:\n    port: {port}\n    kubernetes:\n      client: oc\n      context: fixture\n      kubeconfig: /tmp/fixture\n    hosts:\n      one:\n        machine: rack-a\n        address: 127.0.0.1\n        role: worker\n      two:\n        machine: rack-b\n        address: 127.0.0.1\n        role: control-plane\n"
         );
@@ -3681,7 +3742,6 @@ esac
         std::fs::set_permissions(&oc, std::fs::Permissions::from_mode(0o700)).unwrap();
         a.prefix("R");
         a.wait_bar("config reloaded");
-        a.prefix("b");
         a.wait_for("rack-a");
         let row = a
             .screen

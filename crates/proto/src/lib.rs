@@ -118,6 +118,7 @@ pub struct Hello {
     pub rows: u16,
     /// The outer terminal supports the kitty keyboard protocol.
     pub kitty: bool,
+    pub show_fleet: bool,
     pub fg: Option<Rgb>,
     pub bg: Option<Rgb>,
     /// Variables new panes take from this client (TR-2).
@@ -313,7 +314,7 @@ impl ClientMsg {
                 v.extend_from_slice(&h.version.to_le_bytes());
                 v.extend_from_slice(&h.cols.to_le_bytes());
                 v.extend_from_slice(&h.rows.to_le_bytes());
-                v.push(h.kitty as u8);
+                v.push(h.kitty as u8 | ((h.show_fleet as u8) << 1));
                 put_rgb(v, h.fg);
                 put_rgb(v, h.bg);
                 v.push(h.env.len() as u8);
@@ -355,7 +356,8 @@ impl ClientMsg {
                     }));
                 }
                 let (cols, rows) = r.size()?;
-                let kitty = r.u8()? == 1;
+                let flags = r.u8()?;
+                let kitty = flags & 1 != 0;
                 let (fg, bg) = (r.rgb()?, r.rgb()?);
                 let n = r.u8()? as usize;
                 if n > MAX_ENV {
@@ -377,6 +379,7 @@ impl ClientMsg {
                     cols,
                     rows,
                     kitty,
+                    show_fleet: flags & 2 != 0,
                     fg,
                     bg,
                     env,
@@ -555,6 +558,7 @@ mod tests {
             cols: 120,
             rows: 40,
             kitty: true,
+            show_fleet: true,
             fg: Some(Rgb(1, 2, 3)),
             bg: None,
             env: vec![("SSH_AUTH_SOCK".into(), "/run/x".into())],

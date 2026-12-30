@@ -444,6 +444,7 @@ pub struct State {
     pub ws: usize,
     pub ui: Ui,
     pub sidebar: bool,
+    pub show_fleet: bool,
     pub message: Option<String>,
     history: VecDeque<u64>,
     position: usize,
@@ -471,6 +472,7 @@ impl State {
             ws: 0,
             ui: Ui::Normal,
             sidebar: config.sidebar,
+            show_fleet: false,
             message: None,
             pending_clip: None,
             history: VecDeque::new(),
@@ -517,13 +519,13 @@ impl State {
 
     pub fn fleet_rows(&self, area: Rect) -> Vec<(usize, &str)> {
         let mut rows = Vec::new();
-        if self.config.inventory.is_empty() || area.x < 12 {
+        if !self.show_fleet || self.config.inventory.is_empty() || area.x < 12 {
             return rows;
         }
         let mut y = self
             .sidebar_agents(area)
             .last()
-            .map_or(self.workspaces.len() + 4, |(y, _, _)| y + 3);
+            .map_or(self.workspaces.len() + 5, |(y, _, _)| y + 4);
         let limit = usize::from(area.y + area.h);
         let mut last = "";
         for (id, m) in &self.config.inventory {
@@ -626,7 +628,7 @@ impl State {
     }
 
     pub fn apply_config(&mut self, config: Config) {
-        self.sidebar = config.sidebar;
+        self.sidebar = self.show_fleet || config.sidebar;
         self.cancel_clipboard();
         self.config = config;
         self.relayout();
@@ -2237,6 +2239,7 @@ impl State {
     }
     fn select_menu(&mut self, item: &MenuItem, spawn: Spawn, fx: &mut Vec<Effect>) {
         match item {
+            MenuItem::Action(Action::NewWorkspace) => self.new_workspace(String::new(), spawn),
             MenuItem::Action(a) => self.run(*a, spawn, fx),
             MenuItem::Fleet(id, label) => {
                 let key = &label[..1];
@@ -2286,12 +2289,16 @@ impl State {
         };
     }
 
+    pub fn menu_border(&self, rows: usize) -> u16 {
+        u16::from(usize::from(self.size.1) >= rows + 3)
+    }
+
     /// Where a menu asked for at this point is drawn so that it stays on the screen.
     pub fn menu_corner(&self, x: u16, y: u16, rows: usize) -> (u16, u16) {
         let (w, h) = self.size;
         (
             x.min(w.saturating_sub(MENU_WIDTH)),
-            y.min(h.saturating_sub(rows as u16 + 1)),
+            y.min(h.saturating_sub(rows as u16 + 1 + 2 * self.menu_border(rows))),
         )
     }
 
@@ -2335,10 +2342,11 @@ impl State {
         let down = !m.release && m.button & !3 == 0;
         if let Ui::Menu { x, y, items, sel } = self.ui.clone() {
             let (left, top) = self.menu_corner(x, y, items.len());
-            let row =
-                m.y.checked_sub(top)
-                    .map(usize::from)
-                    .filter(|r| *r < items.len() && (left..left + MENU_WIDTH).contains(&m.x));
+            let row = m
+                .y
+                .checked_sub(top + self.menu_border(items.len()))
+                .map(usize::from)
+                .filter(|r| *r < items.len() && (left + 1..left + MENU_WIDTH - 1).contains(&m.x));
             if down {
                 self.ui = Ui::Normal;
                 if let (0, Some(a)) = (m.button, row.and_then(|r| items.get(r))) {

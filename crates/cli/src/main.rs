@@ -27,6 +27,7 @@ const HELP: &str = "muster - terminal multiplexer for Linux
 
 Usage:
   muster               attach, starting the server if needed
+  muster --fleet       show SSH inventory in the sidebar without connecting
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
   muster sessions [list]     pick a running or saved session, or start a new one
@@ -214,7 +215,7 @@ fn launch_server(session: &str, fresh: bool) -> Result<(UnixStream, bool), Strin
     Err("the server did not start in time".into())
 }
 
-fn attach(session: &str, start: bool) -> Result<String, String> {
+fn attach(session: &str, start: bool, show_fleet: bool) -> Result<String, String> {
     if std::env::var_os("MUSTER").is_some() {
         return Err("already inside muster".into());
     }
@@ -225,7 +226,7 @@ fn attach(session: &str, start: bool) -> Result<String, String> {
         Err(_) if start => start_server(session)?,
         Err(_) => return Err("no server is running".into()),
     };
-    muster_client::attach(stream)
+    muster_client::attach(stream, show_fleet)
 }
 
 /// After an upgrade the old server keeps running; only the user may end it.
@@ -318,11 +319,11 @@ fn main() -> ExitCode {
                 }
             }
         }
-        [] => match attach(session, true) {
+        [] | ["--fleet"] => match attach(session, true, !args.is_empty()) {
             Ok(line) => Ok(line),
             Err(why) => return fallback_shell(&why),
         },
-        ["attach"] => attach(session, false),
+        ["attach"] => attach(session, false, false),
         ["sessions", tail @ ..] => sessions::run(tail),
         ["setup", "claude", "-h" | "--help"] => Ok("Usage: muster setup claude\nPreview hooks and optionally install them in Claude settings.".into()),
         [cmd @ ("ls" | "attach" | "doctor" | "kill-server" | "open" | "setup"), "-h" | "--help"] => {

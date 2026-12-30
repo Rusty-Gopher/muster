@@ -21,7 +21,7 @@ _muster() {
         worktree) COMPREPLY=($(compgen -W "list pick open new" -- "$cur")) ;;
         review) COMPREPLY=($(compgen -W "--staged --view" -- "$cur")) ;;
         -s|--session) ;;
-        *) COMPREPLY=($(compgen -W "attach ls sessions incident doctor inventory fleet ssh kube runbook monitor template done git review worktree restore resume open setup kill-server -s --version --help" -- "$cur")) ;;
+        *) COMPREPLY=($(compgen -W "attach ls sessions incident doctor inventory fleet ssh kube runbook monitor template done git review worktree restore resume open setup kill-server -s --fleet --version --help" -- "$cur")) ;;
     esac
 }
 complete -F _muster muster

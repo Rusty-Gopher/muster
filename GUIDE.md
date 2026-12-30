@@ -4,23 +4,29 @@
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.13.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster_0.13.0-1_amd64.deb) and its [checksum file](https://github.com/Rusty-Gopher/muster/releases/download/v0.13.0/muster_0.13.0-1_amd64.deb.sha256) to Downloads, then verify and install it.
+**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.14.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.14.0/muster_0.14.0-1_amd64.deb) and its [checksum file](https://github.com/Rusty-Gopher/muster/releases/download/v0.14.0/muster_0.14.0-1_amd64.deb.sha256) to Downloads, then verify and install it.
 
 ```sh
 cd "$HOME/Downloads" &&
-sha256sum -c muster_0.13.0-1_amd64.deb.sha256 &&
-sudo apt install ./muster_0.13.0-1_amd64.deb
+sha256sum -c muster_0.14.0-1_amd64.deb.sha256 &&
+sudo apt install ./muster_0.14.0-1_amd64.deb
 ```
 
 **Linux with Rust 1.97+**
 
 ```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.13.0 muster
+cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.14.0 muster
 ```
 
-[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.13.0)
+[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.14.0)
 
 ## Start Muster
+
+**Upgrading to v0.14.0** — Existing sessions keep their original servers.
+Use an unused session name such as `muster -s preview14 --fleet` to try the
+new interface without interrupting running shells. On a new server, detach
+with **Ctrl+B**, then **q** and reattach with or without `--fleet` to change
+the cluster list. The inventory and open panes stay in place.
 
 From a terminal outside Muster, run `muster` for the default session or
 `muster -s lab` for a named session. An unused name starts a new session.
@@ -183,6 +189,9 @@ Uppercase **T** renames a tab. If you already use `t` for another action,
 bind `theme_picker` to a free key in `[keys]`.
 
 The default dark theme uses mint for focus and amber for waiting panes.
+Click **+ workspace** or right-click a workspace and choose **New workspace**
+to create and switch to it immediately. Double-click its name to rename it.
+
 On the left, **›** marks the current workspace. When space permits, the
 sidebar lists panes reporting agent status in that workspace. Panes needing
 input come first. Click a name or status to focus that pane. Use
@@ -259,6 +268,8 @@ You take over the session from your desktop. Detach to keep it running.
 
 ## SSH inventory
 
+Run `muster` for the workspace sidebar alone. Run `muster --fleet` from an outside terminal to list inventory clusters below the workspaces. This choice applies each time you attach. Listing hosts opens no SSH connections. Use `muster -s ops --fleet` for a separate session.
+
 ![Demo fleet showing a fictional SSH route, machine identity and a split workspace](assets/fleet.gif)
 
 Start with the [example inventory](examples/inventory.example.yaml).
@@ -314,7 +325,7 @@ Press **Ctrl+B**, then **u**, or right-click a tab and choose **Duplicate SSH ta
 This opens a second connection to the focused pane’s destination. Running
 commands, remote working directories and environment changes stay in the original shell.
 
-Right-click a cluster in the sidebar. Click an action or press its letter.
+Start with `muster --fleet` and right-click a cluster under **CLUSTERS**. Click an action or press its letter.
 Escape dismisses the menu. Right-click a single host for its dashboard,
 SSH health and key review prompts.
 

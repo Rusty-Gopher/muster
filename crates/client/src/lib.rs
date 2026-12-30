@@ -177,7 +177,7 @@ fn harden() -> std::io::Result<()> {
 }
 
 /// Attaches this terminal to the server. Returns the line to show afterwards.
-pub fn attach(mut stream: UnixStream) -> Result<String, String> {
+pub fn attach(mut stream: UnixStream, show_fleet: bool) -> Result<String, String> {
     if !isatty(stdin()) || !isatty(stdout()) {
         return Err("muster needs a terminal".into());
     }
@@ -205,6 +205,7 @@ pub fn attach(mut stream: UnixStream) -> Result<String, String> {
         cols,
         rows,
         kitty: p.kitty,
+        show_fleet,
         fg: p.fg,
         bg: p.bg,
         env,

@@ -38,6 +38,16 @@ fn fill(line: &mut [Cell], from: usize, to: usize, bg: Color) {
     }
 }
 
+fn section(line: &mut [Cell], title: &str, s: &State) {
+    let t = s.theme();
+    fill(line, 0, line.len(), t.bar_bg);
+    let end = put(line, 1, title, t.accent, t.bar_bg, attr::BOLD);
+    for cell in line.iter_mut().skip(end + 1) {
+        cell.ch = if t.ascii_marks { '-' } else { '─' };
+        cell.fg = t.dim;
+    }
+}
+
 fn overlay(
     lines: &mut [Vec<Cell>],
     x0: usize,
@@ -615,12 +625,11 @@ pub fn compose(s: &State) -> Screen {
                 ..Cell::default()
             };
             if y == 0 {
-                fill(line, 0, x0 - 1, t.bar_bg);
-                put(line, 1, "WORKSPACES", t.dim, t.bar_bg, attr::BOLD);
+                section(line, "WORKSPACES", s);
             } else if let Some(ws) = s.workspaces.get(y - 1) {
                 let current = y - 1 == s.ws;
                 let (fg, bg) = if current {
-                    (t.accent, t.bar_bg)
+                    (t.accent_fg, t.accent)
                 } else {
                     (t.bar_fg, t.sidebar_bg)
                 };
@@ -650,10 +659,10 @@ pub fn compose(s: &State) -> Screen {
                 if let Some((ch, colour)) = urgent {
                     line[at.saturating_sub(2)] = Cell {
                         ch: display_mark(ch, t.ascii_marks),
-                        fg: if ch == '!' {
-                            t.waiting
-                        } else if current {
+                        fg: if current {
                             fg
+                        } else if ch == '!' {
+                            t.waiting
                         } else {
                             colour
                         },
@@ -669,14 +678,7 @@ pub fn compose(s: &State) -> Screen {
 
         for (y, ti, p) in s.sidebar_agents(area) {
             if y == add_row + 4 {
-                put(
-                    &mut lines[y - 2][..x0 - 1],
-                    1,
-                    "AGENTS",
-                    t.dim,
-                    t.sidebar_bg,
-                    attr::BOLD,
-                );
+                section(&mut lines[y - 2][..x0 - 1], "AGENTS", s);
             }
             let (ch, state, color) = match p.status {
                 Status::Blocked => ('!', "Needs input", t.waiting),
@@ -711,7 +713,11 @@ pub fn compose(s: &State) -> Screen {
                 0,
             );
         }
-        for (y, id) in s.fleet_rows(area) {
+        let fleet = s.fleet_rows(area);
+        if let Some(&(first, _)) = fleet.first() {
+            section(&mut lines[first - 1][..x0 - 1], "CLUSTERS", s);
+        }
+        for (y, id) in fleet {
             let (label, color) = if let Some(m) = s.config.inventory.get(id) {
                 let mut status = "○";
                 for p in s
@@ -736,10 +742,18 @@ pub fn compose(s: &State) -> Screen {
             } else {
                 (
                     format!("{} {id}", if s.collapsed.contains(id) { "+" } else { "−" }),
-                    t.dim,
+                    t.bar_fg,
                 )
             };
-            put(&mut lines[y][..x0 - 1], 1, &label, color, t.sidebar_bg, 0);
+            let attrs = if id.contains('/') { 0 } else { attr::BOLD };
+            put(
+                &mut lines[y][..x0 - 1],
+                1,
+                &label,
+                color,
+                t.sidebar_bg,
+                attrs,
+            );
         }
         if side < h
             && let Some(p) = s.focused()
@@ -1118,18 +1132,58 @@ pub fn compose(s: &State) -> Screen {
         }
         Ui::Menu { x, y, items, sel } => {
             let (left, top) = s.menu_corner(*x, *y, items.len());
-            let (left, width) = (left as usize, crate::state::MENU_WIDTH as usize);
-            for (i, a) in items.iter().enumerate() {
-                let Some(line) = lines.get_mut(top as usize + i) else {
-                    break;
+            let left = usize::from(left);
+            let width = usize::from(crate::state::MENU_WIDTH).min(w.saturating_sub(left));
+            let border = usize::from(s.menu_border(items.len()));
+            let (vertical, horizontal) = if t.ascii_marks {
+                ("|", "-")
+            } else {
+                ("│", "─")
+            };
+            let colors = match (t.bar_bg, t.bar_fg) {
+                (Color::Default, Color::Default) => {
+                    (Color::Rgb(s.palette.bg), Color::Rgb(s.palette.fg))
+                }
+                colors => colors,
+            };
+            let panel = match colors {
+                (
+                    Color::Rgb(muster_proto::Rgb(r, g, b)),
+                    Color::Rgb(muster_proto::Rgb(x, y, z)),
+                ) => {
+                    let tint = |a: u8, b: u8| ((7 * u16::from(a) + u16::from(b)) / 8) as u8;
+                    Color::Rgb(muster_proto::Rgb(tint(r, x), tint(g, y), tint(b, z)))
+                }
+                _ => t.bar_bg,
+            };
+            for (i, line) in lines
+                .iter_mut()
+                .skip(usize::from(top))
+                .take(items.len() + 2 * border)
+                .enumerate()
+            {
+                let line = &mut line[left..left + width];
+                let Some(row) = i.checked_sub(border).filter(|&r| r < items.len()) else {
+                    let (l, r) = if t.ascii_marks {
+                        ("+", "+")
+                    } else if i == 0 {
+                        ("╭", "╮")
+                    } else {
+                        ("╰", "╯")
+                    };
+                    let rule = format!("{l}{}{r}", horizontal.repeat(width.saturating_sub(2)));
+                    put(line, 0, &rule, t.accent, panel, 0);
+                    continue;
                 };
-                let (fg, bg) = if i == *sel {
-                    (t.accent_fg, t.accent)
+                let (fg, bg, attrs) = if row == *sel {
+                    (t.accent_fg, t.accent, attr::BOLD)
                 } else {
-                    (t.bar_fg, t.bar_bg)
+                    (t.bar_fg, panel, 0)
                 };
-                fill(line, left, left + width, bg);
-                put(line, left + 2, a.label(), fg, bg, 0);
+                fill(line, 0, width, bg);
+                put(line, 2, items[row].label(), fg, bg, attrs);
+                put(line, 0, vertical, t.accent, panel, 0);
+                put(line, width.saturating_sub(1), vertical, t.accent, panel, 0);
             }
         }
         _ => {}

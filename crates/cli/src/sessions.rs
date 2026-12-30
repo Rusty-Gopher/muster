@@ -119,7 +119,7 @@ fn create(name: &str, fresh: bool) -> Result<String, String> {
     if !ours {
         return Err(taken());
     }
-    muster_client::attach(stream)
+    muster_client::attach(stream, false)
 }
 
 fn start_saved(name: &str) -> Result<String, String> {
@@ -137,7 +137,7 @@ fn start_saved(name: &str) -> Result<String, String> {
     {
         return Err("the saved layout changed, choose it again".into());
     }
-    attach(name, true)
+    attach(name, true, false)
 }
 
 fn pick() -> Result<String, String> {
@@ -152,7 +152,7 @@ fn pick() -> Result<String, String> {
             return Ok(String::new());
         };
         let result = match found.get(i) {
-            Some((name, State::Running(_))) => attach(name, false),
+            Some((name, State::Running(_))) => attach(name, false, false),
             Some((name, State::Silent)) => Err(format!(
                 "{name} does not answer. Its programs may still run, so nothing was changed."
             )),

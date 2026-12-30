@@ -1029,6 +1029,10 @@ fn attach(sh: &Arc<Shared>, conn: &Arc<Conn>, hello: &Hello) -> Option<u64> {
     let st = &mut g.state;
     st.size = (hello.cols, hello.rows);
     st.kitty = hello.kitty;
+    st.show_fleet = hello.show_fleet;
+    if hello.show_fleet {
+        st.sidebar = true;
+    }
     st.palette = Palette {
         fg: hello.fg.unwrap_or(d.fg),
         bg: hello.bg.unwrap_or(d.bg),
