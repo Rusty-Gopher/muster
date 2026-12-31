@@ -170,10 +170,14 @@ pub fn run(session: &str) -> Report {
         }
     }
 
-    match muster_server::inventory::load() {
-        Ok(inv) if !inv.is_empty() => r.info(format!("inventory: {} machines", inv.len())),
+    match muster_server::inventory::load_all() {
+        Ok((inv, local)) if !inv.is_empty() || !local.is_empty() => r.info(format!(
+            "inventory: {} machines, {} Kubernetes-only clusters",
+            inv.len(),
+            local.len()
+        )),
         Err(_) => r.fail("invalid inventory, run muster inventory validate".into()),
-        _ => {}
+        _ => r.info("No inventory yet. Use muster setup to add clusters.".into()),
     }
     match ssh::command(&config.ssh, "example") {
         Some(c) => r.ok(format!(

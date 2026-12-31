@@ -699,8 +699,8 @@ pub fn run(session: &str, fresh: bool) -> Result<(), String> {
             (Config::default(), Some(format!("config ignored: {e}")))
         }
     };
-    match inventory::load() {
-        Ok(inv) => config.inventory = inv,
+    match inventory::load_all() {
+        Ok(inv) => (config.inventory, config.local_clusters) = inv,
         Err(e) => problem = Some(format!("inventory ignored: {e}")),
     }
     let mut state = State::new(config);
@@ -884,7 +884,8 @@ fn spawn_pane(sh: &Arc<Shared>, st: &State, launch: Launch) -> io::Result<PaneRt
     }
     cmd.env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .env("MUSTER", "1");
+        .env("MUSTER", "1")
+        .env("MUSTER_SERVER_VERSION", env!("CARGO_PKG_VERSION"));
     // The pane process goes there itself: a dead mount must stall that pane, not the server.
     let dir = launch
         .cwd
@@ -1286,7 +1287,7 @@ fn handle(sh: &Arc<Shared>, mut stream: UnixStream) {
                 }
                 Effect::Reload => {
                     let loaded = load_config(sh.uid).and_then(|mut c| {
-                        c.inventory = inventory::load()?;
+                        (c.inventory, c.local_clusters) = inventory::load_all()?;
                         Ok(c)
                     });
                     let mut g = sh.lock();

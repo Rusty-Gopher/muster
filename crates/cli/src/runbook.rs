@@ -42,12 +42,26 @@ fn read() -> Result<String, String> {
     if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
         return Err("use a regular runbooks.yaml file".into());
     }
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(String::new());
+    }
     read_own(&path, rustix::process::getuid().as_raw())
 }
 
+pub fn has_scope(id: &str) -> Result<bool, String> {
+    Ok(parse(&read()?)?.values().any(|entry| entry.scope == id))
+}
+pub fn validate(text: &str) -> Result<usize, String> {
+    parse(text).map(|v| v.len())
+}
 pub fn run(args: &[&str]) -> Result<String, String> {
     let text = read()?;
     let entries = parse(&text)?;
+    if entries.is_empty() && args.first() != Some(&"list") {
+        return Err(
+            "No runbooks yet. Run muster runbook add or muster runbook import FILE.".into(),
+        );
+    }
     match args {
         ["list", rest @ ..] if rest.len() <= 1 => {
             let query = rest.first().copied().unwrap_or("").to_ascii_lowercase();
@@ -60,12 +74,18 @@ pub fn run(args: &[&str]) -> Result<String, String> {
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
-        ["pick", rest @ ..] if rest.len() <= 1 => {
+        ["pick" | "scope", rest @ ..] if rest.len() <= 1 => {
             let query = rest.first().copied().unwrap_or("").to_ascii_lowercase();
             let (names, rows): (Vec<_>, Vec<_>) = entries
                 .iter()
                 .map(|(k, v)| (*k, format!("{k:<24}  {}", v.command)))
-                .filter(|(_, row)| row.to_ascii_lowercase().contains(&query))
+                .filter(|(name, row)| {
+                    if args[0] == "scope" {
+                        name.split_once('/').is_some_and(|(id, _)| id == query)
+                    } else {
+                        row.to_ascii_lowercase().contains(&query)
+                    }
+                })
                 .unzip();
             let rows: Vec<_> = rows.iter().map(String::as_str).collect();
             match muster_client::view::table(&rows, "Runbooks", true, false)? {

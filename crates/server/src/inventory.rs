@@ -6,6 +6,7 @@ use muster_proto::{Color, valid_name};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+pub type LocalClusters = BTreeMap<String, Kubernetes>;
 pub type Inventory = BTreeMap<String, Machine>;
 type Fields = BTreeMap<String, String>;
 
@@ -40,10 +41,13 @@ pub fn path() -> Result<PathBuf, String> {
         .with_file_name("inventory.yaml"))
 }
 pub fn load() -> Result<Inventory, String> {
+    Ok(load_all()?.0)
+}
+pub fn load_all() -> Result<(Inventory, LocalClusters), String> {
     let Some(text) = read_own_or_missing(&path()?, rustix::process::getuid().as_raw())? else {
-        return Ok(Inventory::new());
+        return Ok(Default::default());
     };
-    parse(&text)
+    parse_all(&text)
 }
 /// Changes when anything about the host, or about any host of the cluster, changes.
 pub fn stamp(inventory: &Inventory, id: &str) -> String {
@@ -71,6 +75,50 @@ fn jump_ok(s: &str) -> bool {
     ssh::valid_host(host) && p.is_none_or(|v| port(v).is_some())
 }
 
+impl Kubernetes {
+    pub fn summary(&self) -> String {
+        format!(
+            "{} · {} · context {} · kubeconfig {}",
+            self.client,
+            self.via.as_deref().unwrap_or("local"),
+            self.context.as_deref().unwrap_or("choose on connect"),
+            self.kubeconfig.as_deref().unwrap_or("default")
+        )
+    }
+}
+fn parse_kube(cluster: &str, f: &Fields) -> Result<Option<Kubernetes>, String> {
+    Ok(if f.contains_key("kubernetes") {
+        let client = f.get("client").map(String::as_str).unwrap_or("oc");
+        if !matches!(client, "oc" | "kubectl")
+            || f.get("via").is_some_and(|v| !valid_name(v))
+            || f.get("context").is_some_and(|v| {
+                v.len() > 253
+                    || !v.as_bytes()[0].is_ascii_alphanumeric()
+                    || !v
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-:@/".contains(&b))
+            })
+            || f.get("kubeconfig").is_some_and(|v| {
+                v.len() > 512
+                    || !v.starts_with('/')
+                    || v.split('/').any(|p| p == "..")
+                    || !v
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            })
+        {
+            return Err(format!("invalid kubernetes settings for {cluster}"));
+        }
+        Some(Kubernetes {
+            client: client.into(),
+            via: f.get("via").map(|v| format!("{cluster}/{v}")),
+            context: f.get("context").cloned(),
+            kubeconfig: f.get("kubeconfig").cloned(),
+        })
+    } else {
+        None
+    })
+}
 impl Machine {
     fn new(cluster: &str, name: &str, f: Fields) -> Result<Self, String> {
         let get = |key: &str| f.get(key).cloned().unwrap_or_default();
@@ -124,37 +172,7 @@ impl Machine {
             "{cluster}/{name} {machine} {role} {address} {site} {environment} {tags} {user}"
         )
         .to_ascii_lowercase();
-        let kubernetes = if f.contains_key("kubernetes") {
-            let client = f.get("client").map(String::as_str).unwrap_or("oc");
-            if !matches!(client, "oc" | "kubectl")
-                || f.get("via").is_some_and(|v| !valid_name(v))
-                || f.get("context").is_some_and(|v| {
-                    v.len() > 253
-                        || !v.as_bytes()[0].is_ascii_alphanumeric()
-                        || !v
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-:@/".contains(&b))
-                })
-                || f.get("kubeconfig").is_some_and(|v| {
-                    v.len() > 512
-                        || !v.starts_with('/')
-                        || v.split('/').any(|p| p == "..")
-                        || !v
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-                })
-            {
-                return Err(format!("invalid kubernetes settings for {cluster}"));
-            }
-            Some(Kubernetes {
-                client: client.into(),
-                via: f.get("via").map(|v| format!("{cluster}/{v}")),
-                context: f.get("context").cloned(),
-                kubeconfig: f.get("kubeconfig").cloned(),
-            })
-        } else {
-            None
-        };
+        let kubernetes = parse_kube(cluster, &f)?;
         Ok(Self {
             kubernetes,
             name: name.into(),
@@ -224,6 +242,9 @@ impl Machine {
 }
 
 pub fn parse(text: &str) -> Result<Inventory, String> {
+    Ok(parse_all(text)?.0)
+}
+pub fn parse_all(text: &str) -> Result<(Inventory, LocalClusters), String> {
     let mut defaults = BTreeMap::<String, Fields>::new();
     let mut entries = BTreeMap::<String, Fields>::new();
     let mut cluster = String::new();
@@ -337,7 +358,28 @@ pub fn parse(text: &str) -> Result<Inventory, String> {
         used.insert(c.to_owned());
         result.insert(id, m);
     }
-    if result.is_empty() || used.len() != defaults.len() {
+    let mut local = LocalClusters::new();
+    for (name, fields) in &defaults {
+        if !used.contains(name)
+            && fields.contains_key("kubernetes")
+            && !fields.contains_key("hosts")
+            && !fields.contains_key("via")
+        {
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "kubernetes" | "context" | "client" | "kubeconfig"
+                )
+            }) {
+                return Err(format!("SSH fields require hosts in {name}"));
+            }
+            local.insert(
+                name.clone(),
+                parse_kube(name, fields)?.ok_or("missing client")?,
+            );
+        }
+    }
+    if defaults.is_empty() || used.len() + local.len() != defaults.len() {
         return Err("inventory has an empty cluster or no machines".into());
     }
     for m in result.values() {
@@ -347,7 +389,7 @@ pub fn parse(text: &str) -> Result<Inventory, String> {
             return Err(format!("unknown kubernetes host {via}"));
         }
     }
-    Ok(result)
+    Ok((result, local))
 }
 
 pub fn tabs(ids: &[String], layout: &str) -> Result<Vec<TabSpec>, String> {
@@ -414,5 +456,16 @@ fn cluster_kubernetes_route() {
         ("admin@site/okd", "bad;command"),
     ] {
         assert!(parse(&yaml.replace(from, to)).is_err());
+    }
+}
+
+pub fn target_stamp(inv: &Inventory, local: &LocalClusters, id: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if let Some(k) = local.get(id) {
+        let mut h = DefaultHasher::new();
+        format!("{id} {k:?}").hash(&mut h);
+        format!("local-{:016x}", h.finish())
+    } else {
+        stamp(inv, id)
     }
 }

@@ -715,10 +715,29 @@ pub fn compose(s: &State) -> Screen {
         }
         let fleet = s.fleet_rows(area);
         if let Some(&(first, _)) = fleet.first() {
-            section(&mut lines[first - 1][..x0 - 1], "CLUSTERS", s);
+            let heading = s
+                .config
+                .keys
+                .iter()
+                .find(|(_, a)| *a == crate::config::Action::FleetPicker)
+                .map_or_else(
+                    || "CLUSTERS".to_owned(),
+                    |(key, _)| {
+                        format!(
+                            "CLUSTERS  Ctrl+{} {}",
+                            s.config.prefix.to_ascii_uppercase(),
+                            crate::keys::name(*key)
+                        )
+                    },
+                );
+            section(&mut lines[first - 1][..x0 - 1], &heading, s);
         }
         for (y, id) in fleet {
-            let (label, color) = if let Some(m) = s.config.inventory.get(id) {
+            let (label, color) = if id.contains(' ') {
+                (id.to_owned(), t.accent)
+            } else if let Some(k) = s.config.local_clusters.get(id) {
+                (format!("› {id} · {}", k.client), t.bar_fg)
+            } else if let Some(m) = s.config.inventory.get(id) {
                 let mut status = "○";
                 for p in s
                     .workspaces
@@ -917,6 +936,41 @@ pub fn compose(s: &State) -> Screen {
                 &body,
                 s,
             );
+        }
+        Ui::Fleets { filter, sel } => {
+            let entries = s.fleets(filter);
+            let title = format!("Choose fleet ({})  {filter}", entries.len());
+            let mut body: Vec<_> = entries
+                .iter()
+                .enumerate()
+                .skip(sel.saturating_sub(rows.saturating_sub(5)))
+                .take(rows.saturating_sub(4).max(1))
+                .map(|(i, (id, n))| {
+                    let detail = match n {
+                        0 => "Kubernetes".into(),
+                        1 => "1 SSH host".into(),
+                        _ => format!("{n} SSH hosts"),
+                    };
+                    (format!("{id}  ·  {detail}"), i == *sel)
+                })
+                .collect();
+            if body.is_empty() {
+                body.push((
+                    if filter.is_empty() {
+                        "Enter to add your first cluster"
+                    } else {
+                        "No matching fleet"
+                    }
+                    .into(),
+                    false,
+                ));
+            } else {
+                body.push((
+                    "Type to filter   ↑↓ select   Enter actions   Esc close".into(),
+                    false,
+                ));
+            }
+            overlay(&mut lines, x0, cols, rows, &title, &body, s);
         }
         Ui::Picker(sel) => {
             let body: Vec<(String, bool)> = s
@@ -1181,7 +1235,11 @@ pub fn compose(s: &State) -> Screen {
                     (t.bar_fg, panel, 0)
                 };
                 fill(line, 0, width, bg);
-                put(line, 2, items[row].label(), fg, bg, attrs);
+                if let crate::state::MenuItem::Fleet(id, "Cancel") = &items[row] {
+                    put(line, 2, &format!("Cancel · {id}"), fg, bg, attrs);
+                } else {
+                    put(line, 2, items[row].label(), fg, bg, attrs);
+                }
                 put(line, 0, vertical, t.accent, panel, 0);
                 put(line, width.saturating_sub(1), vertical, t.accent, panel, 0);
             }

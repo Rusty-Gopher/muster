@@ -14,34 +14,54 @@ pub fn run(session: &str, args: &[&str]) -> Result<String, String> {
             .create_new(true)
             .write(true)
             .mode(0o600)
-            .open(path)
+            .open(&path)
             .and_then(|mut file| {
                 file.write_all(include_bytes!("../../../examples/inventory.example.yaml"))
             })
-            .map_err(|e| e.to_string())?;
-        return Ok(
-            "Created inventory.yaml with fictional hosts. Edit it and reload with Ctrl+B R.".into(),
-        );
+            .map_err(|e| {
+                format!(
+                    "{}: {e}. Use muster inventory edit to change it.",
+                    path.display()
+                )
+            })?;
+        return Ok(format!(
+            "Created inventory.yaml with fictional hosts at {}. Run muster inventory edit and reload with Ctrl+B R.",
+            path.display()
+        ));
     }
-    let inventory = inventory::load()?;
-    if inventory.is_empty() {
-        return Err("no inventory, run muster inventory init".into());
+    let (inventory, local) = inventory::load_all()?;
+    if inventory.is_empty() && local.is_empty() {
+        return Err("no inventory, run muster inventory init for examples or muster setup to add your cluster".into());
     }
     let usage = "expected inventory init|validate|list|show NAME, fleet list|open CLUSTER, or ssh CLUSTER/HOST";
     match args {
-        ["inventory", "validate"] => Ok(format!("Valid inventory ({} hosts)", inventory.len())),
-        ["inventory", "show", _] | ["inventory" | "fleet", "list"] | ["fleet"] => {
-            let mut rows = Vec::new();
-            for (id, m) in inventory {
-                if args.len() == 3 && args[2] != m.cluster && args[2] != id {
-                    continue;
+        ["inventory", "validate"] => {
+            let extra = if local.is_empty() {
+                String::new()
+            } else {
+                format!(", {} Kubernetes-only clusters", local.len())
+            };
+            Ok(format!(
+                "Valid inventory ({} hosts{extra})",
+                inventory.len()
+            ))
+        }
+        ["inventory", "list"] | ["inventory", "show", _] | ["fleet"] | ["fleet", "list"] => {
+            let mut lines = Vec::new();
+            for (id, k) in &local {
+                if args.get(2).is_none_or(|v| *v == id) {
+                    lines.push(format!("{id} · {}", k.summary()));
                 }
-                rows.push(m.details().join(" | "));
             }
-            if rows.is_empty() {
+            for (id, m) in &inventory {
+                if args.get(2).is_none_or(|v| *v == id || *v == m.cluster) {
+                    lines.push(m.details().join(" | "));
+                }
+            }
+            if lines.is_empty() {
                 return Err("no matching hosts".into());
             }
-            Ok(rows.join("\n"))
+            Ok(lines.join("\n"))
         }
         ["ssh", id] if inventory.contains_key(*id) => {
             let m = &inventory[*id];

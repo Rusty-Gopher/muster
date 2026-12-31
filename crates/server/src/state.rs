@@ -315,6 +315,10 @@ pub enum Ui {
         query: Option<String>,
         offset: usize,
     },
+    Fleets {
+        filter: String,
+        sel: usize,
+    },
     Picker(usize),
     ThemePicker(usize),
     Copy,
@@ -376,6 +380,10 @@ const FLEET_MENU: &[&str] = &[
     "e Events",
     "d Diagnostics",
     "b Runbooks",
+    "a Test connections",
+    "u Configure kube",
+    "m Edit cluster",
+    "x Remove cluster",
 ];
 
 pub const TAB_MENU: &[Action] = &[
@@ -519,7 +527,7 @@ impl State {
 
     pub fn fleet_rows(&self, area: Rect) -> Vec<(usize, &str)> {
         let mut rows = Vec::new();
-        if !self.show_fleet || self.config.inventory.is_empty() || area.x < 12 {
+        if !self.show_fleet || area.x < 12 {
             return rows;
         }
         let mut y = self
@@ -541,6 +549,19 @@ impl State {
                 rows.push((y, id));
                 y += 1
             }
+        }
+        for name in self
+            .config
+            .local_clusters
+            .keys()
+            .map(String::as_str)
+            .chain(["+ Add cluster", "  Import inventory", "  Settings"])
+        {
+            if y >= limit {
+                break;
+            }
+            rows.push((y, name));
+            y += 1;
         }
         rows
     }
@@ -1236,6 +1257,37 @@ impl State {
                     Key::Esc => {}
                     _ => self.ui = Ui::ThemePicker(sel),
                 }
+            }
+            Ui::Fleets {
+                mut filter,
+                mut sel,
+            } => {
+                let fleets = self.fleets(&filter);
+                match key {
+                    Key::Esc | Key::Ctrl('c') => return,
+                    Key::Enter => {
+                        if let Some((id, _)) = fleets.get(sel) {
+                            self.cluster_menu((*id).to_owned(), self.area().x, 2, spawn);
+                        } else if fleets.is_empty() && filter.is_empty() {
+                            self.setup_tab("+ Add cluster", spawn);
+                        }
+                        return;
+                    }
+                    Key::Up | Key::Ctrl('p') => sel = sel.saturating_sub(1),
+                    Key::Down | Key::Ctrl('n') => {
+                        sel = (sel + 1).min(fleets.len().saturating_sub(1))
+                    }
+                    Key::Backspace => {
+                        filter.pop();
+                        sel = 0;
+                    }
+                    Key::Char(c) if filter.chars().count() < MAX_NAME => {
+                        filter.push(c);
+                        sel = 0;
+                    }
+                    _ => {}
+                }
+                self.ui = Ui::Fleets { filter, sel };
             }
             Ui::Menu { x, y, items, sel } => {
                 if let Key::Char(c) = key
@@ -2062,6 +2114,26 @@ impl State {
                     self.workspaces[wi].active = to;
                 }
             }
+            Action::FleetPicker => {
+                self.ui = Ui::Fleets {
+                    filter: String::new(),
+                    sel: 0,
+                }
+            }
+            Action::ToggleFleet => {
+                self.show_fleet = !self.show_fleet;
+                if self.show_fleet {
+                    self.sidebar = true;
+                }
+                self.relayout();
+                self.message = Some(match crate::config::remember_fleet(self.show_fleet) {
+                    Ok(()) => format!(
+                        "Clusters {} · Ctrl+B F to toggle",
+                        if self.show_fleet { "shown" } else { "hidden" }
+                    ),
+                    Err(e) => format!("Could not save preference: {e}"),
+                });
+            }
             Action::ToggleSidebar => {
                 self.sidebar = !self.sidebar;
                 self.relayout();
@@ -2213,6 +2285,65 @@ impl State {
         }
     }
 
+    pub fn fleets(&self, filter: &str) -> Vec<(&str, usize)> {
+        let mut counts = std::collections::BTreeMap::new();
+        for m in self.config.inventory.values() {
+            *counts.entry(m.cluster.as_str()).or_default() += 1;
+        }
+        for name in self.config.local_clusters.keys() {
+            counts.entry(name.as_str()).or_default();
+        }
+        let query = filter.to_ascii_lowercase();
+        counts
+            .into_iter()
+            .filter(|(name, _)| name.to_ascii_lowercase().contains(&query))
+            .collect()
+    }
+    fn cluster_menu(&mut self, id: String, x: u16, y: u16, spawn: Spawn) {
+        let local = self.config.local_clusters.contains_key(&id);
+        if id.contains('/') || (!local && !self.fleet_current(&id)) {
+            self.fleet_tab(&id, "menu", spawn);
+        } else {
+            self.last_click = None;
+            self.ui = Ui::Menu {
+                x,
+                y,
+                items: FLEET_MENU
+                    .iter()
+                    .filter(|label| {
+                        !local
+                            || !matches!(
+                                label.as_bytes()[0],
+                                b'f' | b'h' | b'k' | b'g' | b't' | b'r'
+                            )
+                    })
+                    .map(|label| MenuItem::Fleet(id.clone(), label))
+                    .collect(),
+                sel: 0,
+            };
+        }
+    }
+    fn setup_tab(&mut self, action: &str, spawn: Spawn) {
+        if crate::config::OWN_SETTINGS.get().is_some() {
+            self.message = Some("Use a standard session for shared cluster setup".into());
+            return;
+        }
+        let program = vec![
+            "/proc/self/exe".into(),
+            "__setup".into(),
+            action.trim().into(),
+        ];
+        if let Err(e) = self.open_tab(
+            Launch {
+                program: Some(program),
+                ..Launch::default()
+            },
+            Some("Settings".into()),
+            spawn,
+        ) {
+            self.message = Some(e);
+        }
+    }
     fn fleet_current(&self, id: &str) -> bool {
         crate::inventory::load().is_ok_and(|now| {
             crate::inventory::stamp(&now, id) == crate::inventory::stamp(&self.config.inventory, id)
@@ -2223,7 +2354,7 @@ impl State {
             "/proc/self/exe".into(),
             "__fleet_review".into(),
             id.to_owned(),
-            crate::inventory::stamp(&self.config.inventory, id),
+            crate::inventory::target_stamp(&self.config.inventory, &self.config.local_clusters, id),
             action.into(),
         ];
         if let Err(e) = self.open_tab(
@@ -2368,6 +2499,7 @@ impl State {
                 Ui::Prompt(..)
                 | Ui::Help { .. }
                 | Ui::ThemePicker(_)
+                | Ui::Fleets { .. }
                 | Ui::Picker(_)
                 | Ui::Hosts { .. }
                 | Ui::Matches { .. }
@@ -2453,20 +2585,11 @@ impl State {
                     .find(|(y, _)| *y == usize::from(m.y))
             {
                 let id = id.to_owned();
-                if id.contains('/') || !self.fleet_current(&id) {
-                    self.fleet_tab(&id, "menu", spawn);
-                } else {
-                    self.last_click = None;
-                    self.ui = Ui::Menu {
-                        x: m.x,
-                        y: m.y,
-                        items: FLEET_MENU
-                            .iter()
-                            .map(|label| MenuItem::Fleet(id.clone(), label))
-                            .collect(),
-                        sel: 0,
-                    };
+                if id.contains(' ') {
+                    self.setup_tab(&id, spawn);
+                    return;
                 }
+                self.cluster_menu(id, m.x, m.y, spawn);
                 return;
             }
             if !m.release && m.button == 0 {
@@ -2476,7 +2599,11 @@ impl State {
                     .find(|(y, _)| *y == usize::from(m.y))
                     .map(|(_, id)| id.to_owned())
                 {
-                    if !id.contains('/') {
+                    if id.contains(' ') {
+                        self.setup_tab(&id, spawn)
+                    } else if self.config.local_clusters.contains_key(&id) {
+                        self.fleet_tab(&id, "o", spawn)
+                    } else if !id.contains('/') {
                         if !self.collapsed.remove(&id) {
                             self.collapsed.insert(id);
                         }

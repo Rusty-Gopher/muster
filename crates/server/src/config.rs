@@ -9,7 +9,60 @@ use toml::{Table, Value};
 const MAX_SPEC_TABS: usize = 64;
 /// Set once in a server started with fresh settings; panes keep the usual environment.
 pub(crate) static OWN_SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-pub(crate) const MAX_OWN_FILE: u64 = 1 << 20;
+/// The toggle is shared by ordinary sessions. Explicit sidebar=false wins on startup.
+pub fn fleet_visible() -> bool {
+    let Some(path) = Config::path() else {
+        return true;
+    };
+    let uid = rustix::process::getuid().as_raw();
+    Config::load(&path, uid).is_ok_and(|c| c.sidebar)
+        && !matches!(read_own_or_missing(&path.with_file_name("fleet.visible"),uid),Ok(Some(v)) if v.trim()=="off")
+}
+pub fn remember_fleet(visible: bool) -> Result<(), String> {
+    if OWN_SETTINGS.get().is_some() {
+        return Err("fresh session only".into());
+    }
+    let path = Config::path()
+        .ok_or("no config directory")?
+        .with_file_name("fleet.visible");
+    replace_private(&path, if visible { "on\n" } else { "off\n" }).map_err(|e| e.to_string())
+}
+
+/// Atomic replacement, including when a previous file has broader permissions.
+pub fn replace_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    };
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let tmp = dir.join(format!(
+        ".muster-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    let result = f
+        .write_all(text.as_bytes())
+        .and_then(|_| f.sync_all())
+        .and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+pub const MAX_OWN_FILE: u64 = 1 << 20;
 pub(crate) const MAX_SPACES: usize = 32;
 /// Panes in one session, and so in its saved layout.
 pub(crate) const MAX_SESSION_PANES: usize = 256;
@@ -36,6 +89,8 @@ pub enum Action {
     MoveTabLeft,
     MoveTabRight,
     ToggleSidebar,
+    FleetPicker,
+    ToggleFleet,
     CopyMode,
     AcceptClipboard,
     Help,
@@ -118,6 +173,18 @@ pub const ACTIONS: &[(Action, &str, &str, &str)] = &[
         "move_tab_right",
         ">",
         "move tab right",
+    ),
+    (
+        Action::FleetPicker,
+        "fleet_picker",
+        "a",
+        "choose a fleet and open its actions",
+    ),
+    (
+        Action::ToggleFleet,
+        "toggle_fleet",
+        "F",
+        "show or hide clusters (remember choice)",
     ),
     (
         Action::ToggleSidebar,
@@ -277,6 +344,7 @@ pub struct Config {
     pub bell: bool,
     pub completion_alerts: bool,
     pub ssh_alerts: bool,
+    pub local_clusters: crate::inventory::LocalClusters,
     pub inventory: crate::inventory::Inventory,
     pub hosts: Vec<(String, HostStyle)>,
 }
@@ -343,6 +411,7 @@ impl Default for Config {
             bell: true,
             completion_alerts: false,
             ssh_alerts: false,
+            local_clusters: Default::default(),
             inventory: Default::default(),
             hosts: Vec::new(),
         }
@@ -789,6 +858,8 @@ mod tests {
             ('p', Action::PrevTab),
             ('T', Action::RenameTab),
             ('b', Action::ToggleSidebar),
+            ('a', Action::FleetPicker),
+            ('F', Action::ToggleFleet),
             ('[', Action::CopyMode),
             ('w', Action::WorkspacePicker),
             ('N', Action::NewWorkspace),

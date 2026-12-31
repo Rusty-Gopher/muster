@@ -7,6 +7,7 @@ mod incident;
 mod json;
 mod kube;
 mod monitor;
+mod onboarding;
 mod project;
 mod recovery;
 mod runbook;
@@ -27,7 +28,14 @@ const HELP: &str = "muster - terminal multiplexer for Linux
 
 Usage:
   muster               attach, starting the server if needed
-  muster --fleet       show SSH inventory in the sidebar without connecting
+  Inside Muster        Ctrl+B then a to choose a fleet and open its actions
+  muster --fleet       show clusters and save this preference
+  muster --no-fleet    hide clusters and save this preference
+  muster setup         add a cluster or import inventory
+  muster config path|status|edit|backup    manage user settings
+  muster inventory path|edit|import FILE
+  muster cluster add|edit NAME|test NAME|remove NAME|kube NAME
+  muster runbook init|add|edit|import FILE
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
   muster sessions [list]     pick a running or saved session, or start a new one
@@ -226,7 +234,10 @@ fn attach(session: &str, start: bool, show_fleet: bool) -> Result<String, String
         Err(_) if start => start_server(session)?,
         Err(_) => return Err("no server is running".into()),
     };
-    muster_client::attach(stream, show_fleet)
+    muster_client::attach(
+        stream,
+        show_fleet || (!muster_server::is_fresh(session) && muster_server::config::fleet_visible()),
+    )
 }
 
 /// After an upgrade the old server keeps running; only the user may end it.
@@ -319,7 +330,9 @@ fn main() -> ExitCode {
                 }
             }
         }
-        [] | ["--fleet"] => match attach(session, true, !args.is_empty()) {
+        [flag @ ("--fleet"|"--no-fleet")] if std::env::var_os("MUSTER").is_some()=>Err(format!("Already inside Muster. Press Ctrl+B then F to toggle clusters ({flag}).")),
+        [flag @ ("--fleet"|"--no-fleet")] => muster_server::config::remember_fleet(*flag=="--fleet").and_then(|_|attach(session,true,*flag=="--fleet")),
+        [] => match attach(session, true, false) {
             Ok(line) => Ok(line),
             Err(why) => return fallback_shell(&why),
         },
@@ -331,6 +344,8 @@ fn main() -> ExitCode {
             let line = HELP.lines().find(|line| line.trim_start().starts_with(&prefix)).unwrap_or(HELP);
             Ok(format!("Usage: {}",line.trim().replacen("muster ", "muster [-s NAME] ",1)))
         }
+        ["setup"]|["cluster",..]|["config",..]|["inventory","path"|"edit"|"import",..]|["runbook","init"|"add"|"edit"|"import",..]=>onboarding::run(&args),
+        ["__setup",action]=>onboarding::pane(action),
         ["monitor",tail @ ..]=>monitor::stream(tail),
         ["kube",mode@("pick"|"run"),tail @ ..]=>cluster::run(mode,tail),
         ["kube","plan",tail @ ..]=>kube::preview(tail),

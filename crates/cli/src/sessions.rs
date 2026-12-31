@@ -119,7 +119,7 @@ fn create(name: &str, fresh: bool) -> Result<String, String> {
     if !ours {
         return Err(taken());
     }
-    muster_client::attach(stream, false)
+    muster_client::attach(stream, !fresh && muster_server::config::fleet_visible())
 }
 
 fn start_saved(name: &str) -> Result<String, String> {

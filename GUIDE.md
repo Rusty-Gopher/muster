@@ -4,29 +4,18 @@
 
 ## Install
 
-**Ubuntu 24.04+ or Debian 13+ (amd64)** — [Download the unsigned v0.14.0 package](https://github.com/Rusty-Gopher/muster/releases/download/v0.14.0/muster_0.14.0-1_amd64.deb) and its [checksum file](https://github.com/Rusty-Gopher/muster/releases/download/v0.14.0/muster_0.14.0-1_amd64.deb.sha256) to Downloads, then verify and install it.
+For v0.15.0 from this checkout, use Linux with Rust 1.97+ and run `cargo install --locked --path crates/cli`. Check which binary your shell uses with `command -v muster` and `muster --version`.
+
+For Ubuntu 24.04+ or Debian 13+ (amd64), use the matching package and checksum from [Muster releases](https://github.com/Rusty-Gopher/muster/releases) for your version. Run these commands in the directory containing both files.
 
 ```sh
-cd "$HOME/Downloads" &&
-sha256sum -c muster_0.14.0-1_amd64.deb.sha256 &&
-sudo apt install ./muster_0.14.0-1_amd64.deb
+sha256sum -c muster_0.15.0-1_amd64.deb.sha256 &&
+sudo apt install ./muster_0.15.0-1_amd64.deb
 ```
-
-**Linux with Rust 1.97+**
-
-```sh
-cargo install --locked --git https://github.com/Rusty-Gopher/muster --tag v0.14.0 muster
-```
-
-[Portable archive, checksums and upgrade instructions](https://github.com/Rusty-Gopher/muster/releases/tag/v0.14.0)
 
 ## Start Muster
 
-**Upgrading to v0.14.0** — Existing sessions keep their original servers.
-Use an unused session name such as `muster -s preview14 --fleet` to try the
-new interface without interrupting running shells. On a new server, detach
-with **Ctrl+B**, then **q** and reattach with or without `--fleet` to change
-the cluster list. The inventory and open panes stay in place.
+**Upgrading to v0.15.0** keeps your existing inventory, settings and runbooks in place. No conversion is needed. Use a new session name such as `muster -s preview15` to try the updated interface while your existing shells run. If prompted about an older server, Enter retains it. Restarting closes its panes. Run `muster config status` in a new pane to check file locations and versions.
 
 From a terminal outside Muster, run `muster` for the default session or
 `muster -s lab` for a named session. An unused name starts a new session.
@@ -60,6 +49,8 @@ and press `Esc` to close it. Use the same prefix before each shortcut below.
 
 | Key after `Ctrl+B` | Action |
 | --- | --- |
+| `F` | Toggle clusters and remember the choice |
+| `R` | Reload settings and inventory |
 | `c` | Open a tab |
 | `v` or `-` | Split right or below |
 | `f` | Float the focused pane in a centered frame or restore the layout |
@@ -268,11 +259,62 @@ You take over the session from your desktop. Detach to keep it running.
 
 ## SSH inventory
 
-Run `muster` for the workspace sidebar alone. Run `muster --fleet` from an outside terminal to list inventory clusters below the workspaces. This choice applies each time you attach. Listing hosts opens no SSH connections. Use `muster -s ops --fleet` for a separate session.
+The cluster list appears by default in ordinary sessions. **Ctrl+B**, then **Shift+F** toggles it immediately. From outside, `muster --fleet` shows it and `muster --no-fleet` hides it. Both choices persist in `fleet.visible` beside your inventory. An explicitly hidden sidebar takes priority on ordinary startup. Listing hosts opens no connections.
+
+### Choose a fleet inside Muster
+
+Press **Ctrl+B**, then **a**. Type to filter names, move with the arrow keys and press **Enter** for actions. With an empty inventory, Enter starts setup. **Esc** cancels. The picker also works with a hidden sidebar. Use **g** for an SSH grid or **t** for tabs. Repeat for another cluster, then switch workspaces with **Ctrl+B**, then **w**. Kubernetes-only entries omit SSH actions.
+
+The binary can live anywhere on your PATH. Keep one private inventory per user in `~/.config/muster/inventory.yaml`. Each name under `clusters` identifies one fleet. Repeat **+ Add cluster** to extend the file. Import replaces it.
+
+```yaml
+version: 1
+clusters:
+  lab:
+    hosts:
+      web:
+        machine: web-01
+        address: 192.0.2.10
+        role: worker
+  staging:
+    kubernetes:
+      client: kubectl
+      context: staging
+```
+
+Use `muster inventory validate` after editing. Keep SSH keys in OpenSSH and Kubernetes credentials in your kubeconfig. Session names separate running workspaces. Ordinary named sessions share the same inventory.
+
+### Add your first cluster
+
+1. Click **+ Add cluster** or run `muster setup` in a shell. Use a regular session for shared setup.
+2. Choose SSH hosts, Kubernetes / OpenShift, or both. For SSH, enter one host at a time and finish with an empty host name. To reuse OpenSSH settings, choose **Import SSH aliases** and select literal names. OpenSSH keeps managing keys and connection details.
+3. Choose `oc` or `kubectl` for Kubernetes. Select a host to run the client remotely or press Enter to use a local client. Enter the absolute path of a trusted kubeconfig on that machine. **Import kubeconfig context** lets you select a local context. Muster stores the reference and leaves credentials in place.
+4. Review the generated entry. Use **s** to save or **t** to save and test. Tests use strict SSH host verification and list Kubernetes namespaces. A failed test leaves the saved entry available for editing.
+5. Press **Ctrl+B**, then **Shift+R** to reload each running session. Right-click the cluster to open its menu. Close affected SSH panes before reloading changed host definitions.
+
+### Settings and backups
+
+Use **Settings** or `muster config status` to check paths, file validity and counts. `muster config path` prints the preferences path. `muster inventory path` prints the inventory path. Set an absolute `XDG_CONFIG_HOME` before starting Muster to override the default `~/.config` location.
+
+```sh
+muster cluster add
+muster cluster kube lab
+muster cluster test lab
+muster cluster edit lab
+muster cluster remove lab
+muster inventory import /path/to/inventory.yaml
+muster inventory edit
+muster config edit
+muster config backup
+```
+
+The edit commands use `VISUAL`, `EDITOR` or `vi` on a draft. Muster validates edits and keeps a private copy of the previous file under `backups/` before replacing it. Imports replace a whole file after confirmation if it already exists. To recover an inventory or runbook, import the corresponding backup. A manual backup covers preferences, inventory, runbooks and fleet visibility. Keep these files private.
+
+Kubernetes-only clusters use a `kubernetes` block without `hosts` or `via`. Older versions require SSH hosts in each cluster. Back up before adding Kubernetes-only entries if you plan to downgrade.
 
 ![Demo fleet showing a fictional SSH route, machine identity and a split workspace](assets/fleet.gif)
 
-Start with the [example inventory](examples/inventory.example.yaml).
+For manual configuration, start with the [example inventory](examples/inventory.example.yaml).
 Keep your own file at `~/.config/muster/inventory.yaml` or under
 `$XDG_CONFIG_HOME/muster`. Use mode 0600. The file must belong to you and
 must not be writable by your group or others. Keep credentials in OpenSSH.
@@ -337,7 +379,9 @@ SSH health and key review prompts.
 | r | Filter cluster hosts by role or other details, mark with Tab, then Ctrl+G for a grid |
 | o / n / p | Cluster explorer, nodes or pods |
 | c / e / d | OpenShift operators, events or diagnostics |
-| b | Search runbooks by cluster name |
+| b | Pick or add a runbook for this cluster |
+| a / u | Test connections or configure Kubernetes |
+| m / x | Edit or remove this cluster |
 
 Inside Muster, use the sidebar for grids and tabs. Run `muster fleet open`
 from a separate terminal. Dashboard and health commands work in a local
@@ -350,7 +394,7 @@ on CoreOS systems with an immutable root. Total time includes SSH setup
 and sampling. A dash means unavailable. Type **r** and Enter to refresh,
 or just Enter to close. Noninteractive runs print one snapshot.
 
-The explorer defaults to local oc and asks you to choose a context.
+If Kubernetes is missing, the explorer offers setup or a single use of local oc.
 To associate a cluster with a client, add an optional block before
 `hosts` in inventory.yaml, then reload with Ctrl+B R.
 
@@ -453,7 +497,7 @@ No scan runs at startup or on sidebar redraw.
 
 ## Runbooks
 
-Create `~/.config/muster/runbooks.yaml` (or use `$XDG_CONFIG_HOME/muster`).
+Use `muster runbook add` and name the entry `cluster/name`. Alternatively, `muster runbook init` creates a local disk example, `muster runbook edit` opens a draft and `muster runbook import FILE` loads a trusted file. You can also create `~/.config/muster/runbooks.yaml` manually (or use `$XDG_CONFIG_HOME/muster`).
 Keep it private with `chmod 600`. Use a simple YAML mapping with one command
 per line. Adjust absolute executable paths and contexts for your machine.
 

@@ -41,12 +41,20 @@ pub fn unchanged(id: &str, stamp: &str) -> Result<inventory::Inventory, String> 
 }
 
 pub fn menu(id: &str, stamp: &str, key: &str) -> Result<String, String> {
-    let result = unchanged(id, stamp).and_then(|hosts| {
+    let result = inventory::load_all().map_err(|e|format!("{e}\n{STALE}")).and_then(|(hosts, local)| {
+        if inventory::target_stamp(&hosts, &local, id) != stamp {
+            return Err(STALE.into());
+        }
         let m = hosts
             .iter()
             .find(|(name, m)| name.as_str() == id || m.cluster == id)
-            .map(|(_, m)| m)
-            .ok_or(STALE)?;
+            .map(|(_, m)| m);
+        let kube = local
+            .get(id)
+            .or_else(|| m.and_then(|m| m.kubernetes.as_ref()));
+        if m.is_none() && kube.is_none() {
+            return Err(STALE.into());
+        }
         let selection;
         let action = if key == "menu" {
             selection = prompt(&format!(
@@ -69,6 +77,11 @@ pub fn menu(id: &str, stamp: &str, key: &str) -> Result<String, String> {
                 JOBS,
             )
             .map(Some),
+            "a" => crate::onboarding::test(id).map(Some),
+            "u" => crate::onboarding::configure(id).map(Some),
+            "m" => crate::onboarding::run(&["cluster", "edit", id]).map(Some),
+            "x" => crate::onboarding::run(&["cluster", "remove", id]).map(Some),
+            "i" if local.contains_key(id) => Ok(Some(format!("{id} · {}", local[id].summary()))),
             "i" => Ok(Some(
                 hosts
                     .values()
@@ -79,15 +92,26 @@ pub fn menu(id: &str, stamp: &str, key: &str) -> Result<String, String> {
             )),
             "f" => dashboard(id, Some(stamp)).map(|_| None),
             "b" => {
+                if !crate::runbook::has_scope(id)? {
+                    return crate::onboarding::add_book(Some(id)).map(Some);
+                }
                 // A confirmed runbook replaces its process. Keep the menu tab alive for output.
                 let status = Command::new("/proc/self/exe")
-                    .args(["runbook", "pick", id])
+                    .args(["runbook", "scope", id])
                     .status()
                     .map_err(|e| e.to_string())?;
                 Ok(Some(format!("Runbook picker finished ({status})")))
             }
             "o" | "n" | "p" | "c" | "e" | "d" => {
-                let k = m.kubernetes.as_ref();
+                if kube.is_none() {
+                    println!("Kubernetes is not configured for {id}.");
+                    match prompt("[c] Configure   [l] Use local oc once   Enter cancel")?.as_str() {
+                        "c" => return crate::onboarding::configure(id).map(Some),
+                        "l" => (),
+                        _ => return Ok(None),
+                    }
+                }
+                let k = kube;
                 let target = crate::cluster::Target {
                     client: k.map_or("oc", |k| k.client.as_str()),
                     via: k.and_then(|k| k.via.as_deref()),

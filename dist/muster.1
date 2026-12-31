@@ -1,4 +1,4 @@
-.TH MUSTER 1 "2026-12-30" "muster 0.14.0" "User Commands"
+.TH MUSTER 1 "2026-12-31" "muster 0.15.0" "User Commands"
 .SH NAME
 muster \- terminal multiplexer for Linux
 .SH SYNOPSIS
@@ -18,11 +18,24 @@ can.
 .SH COMMANDS
 .TP
 .B \-\-fleet
-Show the SSH inventory below the workspaces for this attachment. No SSH
-connections are opened by listing hosts. Omit this flag to hide the list.
-Use Ctrl+B then s to pick a host in either view.
+Show the SSH inventory below the workspaces by default. No SSH
+connections are opened by listing hosts. Use --no-fleet to hide the list. Both choices persist.
+Press Ctrl+B then a to filter clusters by name. Enter opens actions. Use g for a grid or t for tabs.
+Use Ctrl+B then F to toggle clusters and Ctrl+B then s to pick a host in either view.
 .TP
-.B inventory init|validate|list|show
+.B setup
+Add a cluster or import inventory, SSH aliases or a kubeconfig context.
+.TP
+.B config path|status|edit|backup
+Inspect, edit or back up private settings.
+.TP
+.B cluster add|edit|kube|test|remove
+Manage a named cluster. Press Ctrl+B then R to reload changes.
+.TP
+.B runbook init|add|edit|import
+Manage saved commands.
+.TP
+.B inventory path|edit|import|init|validate|list|show
 Manage the private inventory in ~/.config/muster/inventory.yaml.
 .TP
 .B fleet dashboard CLUSTER[/HOST]

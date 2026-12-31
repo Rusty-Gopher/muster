@@ -2424,7 +2424,7 @@ fn fleet_visibility_follows_each_attachment() {
     );
     a.prefix("R");
     a.wait_for("demo-lab");
-    assert!(a.text().contains("CLUSTERS ─"));
+    assert!(a.text().contains("CLUSTERS  Ctrl+B a"));
     drop(a);
     let mut b = attach(&s, hello(130, 30));
     b.wait_for("WORKSPACES");
@@ -3838,4 +3838,177 @@ esac
             }
         }
     }
+}
+
+#[test]
+fn fleet_picker_filters_multiple_clusters_without_sidebar() {
+    let s = ssh_server("pick15", "");
+    let mut a = attach(&s, hello(120, 30));
+    let mut data = include_str!("../../../examples/inventory.example.yaml").to_owned();
+    data.push_str("  west:\n    kubernetes:\n      client: kubectl\n      context: fixture\n");
+    std::fs::write(s.dir.join("muster/inventory.yaml"), data).unwrap();
+    a.prefix("R");
+    a.wait_bar("config reloaded");
+    a.prefix("a");
+    a.wait_for("Choose fleet (2)");
+    a.wait_for("5 SSH hosts");
+    a.keys("WEST");
+    a.wait_for("Choose fleet (1)");
+    a.keys("\r");
+    a.wait_for("Cancel · west");
+    assert!(!a.text().contains("Open grid"));
+    a.keys("\x1b");
+    a.settle();
+    a.prefix("a");
+    a.wait_for("Choose fleet (2)");
+    a.keys("demo\r");
+    a.wait_for("Open grid");
+    a.keys("r");
+    a.wait_for("master-0");
+    assert!(!a.text().contains("west · kubectl"));
+}
+
+#[test]
+fn first_run_sidebar_wizard_and_kube_only_cluster() {
+    let s = server_with("first15", "");
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(140, 32)
+        },
+    );
+    a.wait_for("+ Add cluster");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("+ Add cluster"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<0;4;{row}M\x1b[<0;4;{row}m"));
+    a.wait_for("Import kubeconfig context");
+    a.keys("2\rlab\roc\r\rfixture\rs\r");
+    a.wait_for("then R to reload");
+    a.keys("\r");
+    a.settle();
+    a.prefix("R");
+    a.wait_for("lab · oc");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("lab · oc"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<2;4;{row}M\x1b[<2;4;{row}m"));
+    a.wait_for("Test connections");
+    assert!(!a.text().contains("Open grid"));
+    a.keys("\r");
+    a.prefix("F");
+    a.settle();
+    assert!(!a.text().contains("CLUSTERS"));
+    let pref = s.dir.join("muster/fleet.visible");
+    assert_eq!(std::fs::read_to_string(&pref).unwrap().trim(), "off");
+    a.prefix("F");
+    a.wait_for("CLUSTERS");
+    assert_eq!(std::fs::read_to_string(&pref).unwrap().trim(), "on");
+    assert!(
+        muster(&s.dir, &["inventory", "list"])
+            .1
+            .contains("context fixture")
+    );
+}
+
+#[test]
+fn onboarding_preserves_inventory_and_validates_replacements() {
+    let s = server_with("upgrade15", "");
+    let inv = s.dir.join("muster/inventory.yaml");
+    let sample = include_str!("../../../examples/inventory.example.yaml");
+    assert!(
+        muster(&s.dir, &["inventory", "path"])
+            .1
+            .contains(inv.to_str().unwrap())
+    );
+    assert!(muster(&s.dir, &["inventory", "init"]).0);
+    assert!(!muster(&s.dir, &["inventory", "init"]).0);
+    let src = s.dir.join("invalid.yaml");
+    std::fs::write(&src, "bad").unwrap();
+    assert!(!muster(&s.dir, &["inventory", "import", src.to_str().unwrap()]).0);
+    assert_eq!(std::fs::read_to_string(&inv).unwrap(), sample);
+    assert!(muster(&s.dir, &["runbook", "init"]).0);
+    assert!(!muster(&s.dir, &["runbook", "init"]).0);
+    assert!(
+        muster(&s.dir, &["config", "status"])
+            .1
+            .contains("5 SSH hosts")
+    );
+    assert!(muster(&s.dir, &["config", "backup"]).0);
+    let dir = std::fs::read_dir(s.dir.join("muster/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("inventory.yaml")).unwrap(),
+        sample
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join("runbooks.yaml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn guided_cluster_and_runbook_setup_from_keyboard() {
+    let s = server_with("mixed15", "");
+    let mut a = attach(
+        &s,
+        Hello {
+            show_fleet: true,
+            ..hello(140, 40)
+        },
+    );
+    a.wait_for("+ Add cluster");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("+ Add cluster"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<0;4;{row}M\x1b[<0;4;{row}m"));
+    a.wait_for("Import SSH aliases");
+    a.keys("3\rlab\rdev\rwest\r\roperator\rjump\r192.0.2.10\rserver\r\r\r\roc\rjump\r/tmp/config\radmin\rs\r");
+    a.wait_for("then R to reload");
+    let inv = std::fs::read_to_string(s.dir.join("muster/inventory.yaml")).unwrap();
+    let hosts = muster_server::inventory::parse(&inv).unwrap();
+    assert_eq!(
+        hosts["lab/jump"]
+            .kubernetes
+            .as_ref()
+            .unwrap()
+            .via
+            .as_deref(),
+        Some("lab/jump")
+    );
+    a.keys("\r");
+    a.settle();
+    a.prefix("R");
+    a.wait_for("jump");
+    let row = a
+        .screen
+        .iter()
+        .position(|line| line.contains("lab"))
+        .unwrap()
+        + 1;
+    a.keys(&format!("\x1b[<2;4;{row}M\x1b[<2;4;{row}m"));
+    a.wait_for("Fleet dashboard");
+    a.keys("b");
+    a.wait_for("No runbooks for lab");
+    a.keys("a\rcheck\r/bin/echo ok\r");
+    a.wait_for("Enter to close");
+    assert!(muster(&s.dir, &["runbook", "list"]).1.contains("lab/check"));
 }
