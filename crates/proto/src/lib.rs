@@ -17,7 +17,7 @@ pub const MAX_CHUNK: usize = 1 << 20;
 pub const MAX_COLS: u16 = 1000;
 /// Largest pane height in cells.
 pub const MAX_ROWS: u16 = 500;
-/// Largest number of environment entries in a hello.
+/// Largest number of environment entries in a client message.
 pub const MAX_ENV: usize = 16;
 /// Largest environment value in bytes.
 pub const MAX_ENV_LEN: usize = 4096;
@@ -218,6 +218,14 @@ fn put_bytes(v: &mut Vec<u8>, b: &[u8]) {
     v.extend_from_slice(b);
 }
 
+fn put_env(v: &mut Vec<u8>, env: &[(String, String)]) {
+    v.push(env.len() as u8);
+    for (k, val) in env {
+        put_bytes(v, k.as_bytes());
+        put_bytes(v, val.as_bytes());
+    }
+}
+
 fn put_rgb(v: &mut Vec<u8>, c: Option<Rgb>) {
     match c {
         Some(Rgb(r, g, b)) => v.extend_from_slice(&[1, r, g, b]),
@@ -297,6 +305,24 @@ impl<'a> Rd<'a> {
         }
         Ok((cols, rows))
     }
+    fn env(&mut self) -> Result<Vec<(String, String)>, Invalid> {
+        let n = self.u8()? as usize;
+        if n > MAX_ENV {
+            return Err(Invalid("too many variables"));
+        }
+        let mut env = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (k, v) = (self.string(64)?, self.string(MAX_ENV_LEN)?);
+            let name_ok = !k.is_empty()
+                && k.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+            if !name_ok || v.contains('\0') {
+                return Err(Invalid("bad variable"));
+            }
+            env.push((k, v));
+        }
+        Ok(env)
+    }
     fn end(&self) -> Result<(), Invalid> {
         if self.0.is_empty() {
             Ok(())
@@ -317,11 +343,7 @@ impl ClientMsg {
                 v.push(h.kitty as u8 | ((h.show_fleet as u8) << 1));
                 put_rgb(v, h.fg);
                 put_rgb(v, h.bg);
-                v.push(h.env.len() as u8);
-                for (k, val) in &h.env {
-                    put_bytes(v, k.as_bytes());
-                    put_bytes(v, val.as_bytes());
-                }
+                put_env(v, &h.env);
             }),
             ClientMsg::Input(b) => framed(2, |v| put_bytes(v, b)),
             ClientMsg::Resize { cols, rows } => framed(4, |v| {
@@ -332,11 +354,7 @@ impl ClientMsg {
             ClientMsg::List => framed(7, |_| {}),
             ClientMsg::Open { name, env } => framed(8, |v| {
                 put_bytes(v, name.as_bytes());
-                v.push(env.len() as u8);
-                for (k, val) in env {
-                    put_bytes(v, k.as_bytes());
-                    put_bytes(v, val.as_bytes());
-                }
+                put_env(v, env);
             }),
         }
     }
@@ -359,21 +377,7 @@ impl ClientMsg {
                 let flags = r.u8()?;
                 let kitty = flags & 1 != 0;
                 let (fg, bg) = (r.rgb()?, r.rgb()?);
-                let n = r.u8()? as usize;
-                if n > MAX_ENV {
-                    return Err(Invalid("too many variables"));
-                }
-                let mut env = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let (k, v) = (r.string(64)?, r.string(MAX_ENV_LEN)?);
-                    let name_ok = !k.is_empty()
-                        && k.bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-                    if !name_ok || v.contains('\0') {
-                        return Err(Invalid("bad variable"));
-                    }
-                    env.push((k, v));
-                }
+                let env = r.env()?;
                 ClientMsg::Hello(Hello {
                     version,
                     cols,
@@ -403,21 +407,7 @@ impl ClientMsg {
                 if !valid_name(&name) {
                     return Err(Invalid("bad name"));
                 }
-                let n = r.u8()? as usize;
-                if n > MAX_ENV {
-                    return Err(Invalid("too many variables"));
-                }
-                let mut env = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let (k, v) = (r.string(64)?, r.string(MAX_ENV_LEN)?);
-                    let name_ok = !k.is_empty()
-                        && k.bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-                    if !name_ok || v.contains('\0') {
-                        return Err(Invalid("bad variable"));
-                    }
-                    env.push((k, v));
-                }
+                let env = r.env()?;
                 ClientMsg::Open { name, env }
             }
             _ => return Err(Invalid("unknown message")),
@@ -638,6 +628,18 @@ mod tests {
         ];
         for b in bad {
             assert!(ClientMsg::decode(b).is_err(), "{b:?}");
+        }
+        for env in [
+            vec![("A".into(), "x".into()); MAX_ENV + 1],
+            vec![("".into(), "x".into())],
+            vec![("A".into(), "x\0y".into())],
+            vec![("A".into(), "x".repeat(MAX_ENV_LEN + 1))],
+        ] {
+            let open = ClientMsg::Open {
+                name: "lab".into(),
+                env,
+            };
+            assert!(ClientMsg::decode(body(&open.encode())).is_err());
         }
         let mut env = ClientMsg::Hello(Hello {
             version: VERSION,

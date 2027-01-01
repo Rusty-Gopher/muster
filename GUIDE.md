@@ -1,31 +1,36 @@
 # Muster guide
 
-[Command reference](README.md)
+[Quick start](README.md) · Run `muster --help` for commands or press **Ctrl+B**, then **?** for shortcuts.
+
+| Task | Topics |
+| --- | --- |
+| Get started | [Install](#install) · [Sessions](#start-muster) · [Shortcuts](#keyboard-shortcuts) · [Appearance](#appearance) |
+| Work locally | [Workspaces](#project-workspaces) · [Agents](#agent-status) · [Search](#search-and-commands) · [Git](#git) |
+| Manage hosts | [Add a cluster](#add-your-first-cluster) · [Inventory format](#inventory-format) · [Fleet actions](#fleet-checks-and-key-recovery) · [Runbooks](#runbooks) |
+| Check clusters | [Kubernetes and OpenShift](#cluster-checks) · [Diagnostics](#diagnostics) · [Incidents](#incident-workspace) · [Monitoring](#monitoring) |
+| Maintain Muster | [Backups](#settings-and-backups) · [Recovery](#recovery) · [Security](#security) · [Phone access](#connect-from-a-phone) · [Releases](#git-and-releases) |
 
 ## Install
 
-For v0.15.0 from this checkout, use Linux with Rust 1.97+ and run `cargo install --locked --path crates/cli`. Check which binary your shell uses with `command -v muster` and `muster --version`.
+For v0.15.1 from this checkout, use Linux with Rust 1.97+ and run `cargo install --locked --path crates/cli`. Check which binary your shell uses with `command -v muster` and `muster --version`.
 
 For Ubuntu 24.04+ or Debian 13+ (amd64), use the matching package and checksum from [Muster releases](https://github.com/Rusty-Gopher/muster/releases) for your version. Run these commands in the directory containing both files.
 
 ```sh
-sha256sum -c muster_0.15.0-1_amd64.deb.sha256 &&
-sudo apt install ./muster_0.15.0-1_amd64.deb
+sha256sum -c muster_0.15.1-1_amd64.deb.sha256 &&
+sudo apt install ./muster_0.15.1-1_amd64.deb
 ```
 
 ## Start Muster
 
-**Upgrading to v0.15.0** keeps your existing inventory, settings and runbooks in place. No conversion is needed. Use a new session name such as `muster -s preview15` to try the updated interface while your existing shells run. If prompted about an older server, Enter retains it. Restarting closes its panes. Run `muster config status` in a new pane to check file locations and versions.
+**Upgrading to v0.15.1** keeps your existing inventory, settings and runbooks in place. No conversion is needed. Use a new session name such as `muster -s preview151` to try the new build while your existing shells run. If prompted about an older server, Enter retains it. Restarting closes its panes. Run `muster config status` in a new pane to check file locations and versions.
 
 From a terminal outside Muster, run `muster` for the default session or
 `muster -s lab` for a named session. An unused name starts a new session.
 Reuse the name to reconnect. Press **Ctrl+B**, then **q** to detach.
 Run `muster -s lab ls` to list that session’s workspaces and tabs.
-Existing sessions keep their original server after an upgrade.
 
 ### Choose or create a session
-
-Run these from a terminal outside Muster.
 
 ```sh
 muster sessions                      # Pick a session, or create one
@@ -43,12 +48,15 @@ Sessions normally share your settings. With `--fresh` a session has settings of
 its own, for Muster only. Programs inside it still see your usual files. Its
 settings go away when you stop the session with `muster kill-server`.
 
+### Keyboard shortcuts
+
 Press <kbd>Ctrl</kbd>+<kbd>B</kbd>, release both keys, then press <kbd>?</kbd> for help.
 Use the arrow keys to scroll help, press `/` to filter by key or action,
 and press `Esc` to close it. Use the same prefix before each shortcut below.
 
 | Key after `Ctrl+B` | Action |
 | --- | --- |
+| `a` | Find a cluster or start setup |
 | `F` | Toggle clusters and remember the choice |
 | `R` | Reload settings and inventory |
 | `c` | Open a tab |
@@ -265,24 +273,7 @@ The cluster list appears by default in ordinary sessions. **Ctrl+B**, then **Shi
 
 Press **Ctrl+B**, then **a**. Type to filter names, move with the arrow keys and press **Enter** for actions. With an empty inventory, Enter starts setup. **Esc** cancels. The picker also works with a hidden sidebar. Use **g** for an SSH grid or **t** for tabs. Repeat for another cluster, then switch workspaces with **Ctrl+B**, then **w**. Kubernetes-only entries omit SSH actions.
 
-The binary can live anywhere on your PATH. Keep one private inventory per user in `~/.config/muster/inventory.yaml`. Each name under `clusters` identifies one fleet. Repeat **+ Add cluster** to extend the file. Import replaces it.
-
-```yaml
-version: 1
-clusters:
-  lab:
-    hosts:
-      web:
-        machine: web-01
-        address: 192.0.2.10
-        role: worker
-  staging:
-    kubernetes:
-      client: kubectl
-      context: staging
-```
-
-Use `muster inventory validate` after editing. Keep SSH keys in OpenSSH and Kubernetes credentials in your kubeconfig. Session names separate running workspaces. Ordinary named sessions share the same inventory.
+Use **+ Add cluster** to extend the shared inventory. Keep SSH keys in OpenSSH and Kubernetes credentials in your kubeconfig.
 
 ### Add your first cluster
 
@@ -310,6 +301,25 @@ muster config backup
 
 The edit commands use `VISUAL`, `EDITOR` or `vi` on a draft. Muster validates edits and keeps a private copy of the previous file under `backups/` before replacing it. Imports replace a whole file after confirmation if it already exists. To recover an inventory or runbook, import the corresponding backup. A manual backup covers preferences, inventory, runbooks and fleet visibility. Keep these files private.
 
+### Inventory format
+
+Each name under `clusters` identifies a fleet. Ordinary sessions share this file.
+
+```yaml
+version: 1
+clusters:
+  lab:
+    hosts:
+      web:
+        machine: web-01
+        address: 192.0.2.10
+        role: worker
+  staging:
+    kubernetes:
+      client: kubectl
+      context: staging
+```
+
 Kubernetes-only clusters use a `kubernetes` block without `hosts` or `via`. Older versions require SSH hosts in each cluster. Back up before adding Kubernetes-only entries if you plan to downgrade.
 
 ![Demo fleet showing a fictional SSH route, machine identity and a split workspace](assets/fleet.gif)
@@ -317,7 +327,7 @@ Kubernetes-only clusters use a `kubernetes` block without `hosts` or `via`. Olde
 For manual configuration, start with the [example inventory](examples/inventory.example.yaml).
 Keep your own file at `~/.config/muster/inventory.yaml` or under
 `$XDG_CONFIG_HOME/muster`. Use mode 0600. The file must belong to you and
-must not be writable by your group or others. Keep credentials in OpenSSH.
+must not be writable by your group or others. Run `muster inventory validate` after editing.
 
 ```sh
 muster inventory init
@@ -367,7 +377,7 @@ Press **Ctrl+B**, then **u**, or right-click a tab and choose **Duplicate SSH ta
 This opens a second connection to the focused pane’s destination. Running
 commands, remote working directories and environment changes stay in the original shell.
 
-Start with `muster --fleet` and right-click a cluster under **CLUSTERS**. Click an action or press its letter.
+Choose a cluster with **Ctrl+B**, then **a**, or right-click it under **CLUSTERS**. Click an action or press its letter.
 Escape dismisses the menu. Right-click a single host for its dashboard,
 SSH health and key review prompts.
 
@@ -644,3 +654,86 @@ Use shell `pipefail` to catch upstream errors. Stop a watch with Ctrl+C.
 Set `ssh_alerts = true` for background SSH exits and `completion_alerts = true`
 for monitor warnings with `--alert`. Both settings go above any config table.
 Monitor alerts use the existing generic completion signal in hidden panes.
+
+## Git and releases
+
+### Prepare the release commit
+
+Start with a clean working tree. Set the example version to the intended release and run these commands from the repository root in one Bash session.
+
+```sh
+version=0.16.0
+tag="v$version"
+git status --short --branch
+git switch main
+git pull --ff-only origin main
+git fetch origin --tags
+previous=$(gh release view --json tagName --jq .tagName)
+git log --oneline "$previous"..HEAD
+gh release view "$previous" --json name,body --jq '.name, .body'
+git switch -c "release/$tag"
+```
+
+Update the workspace and internal dependency versions in Cargo.toml, refresh Cargo.lock with `cargo check --workspace`, and update the README download link and guide installation examples. Review the diff for unrelated dependency changes.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked 8</dev/null
+git add Cargo.toml Cargo.lock README.md GUIDE.md
+git diff --cached --check
+git diff --cached
+```
+
+Commit with a short summary such as `release: prepare Muster vX.Y.Z with <feature>`. Push with `git push -u origin HEAD` and open a pull request with `gh pr create --base main --fill`. After merge, switch back to main, pull with `git pull --ff-only origin main` and check `git log -1`. Confirm CI passed for that exact commit and `git status --porcelain` is empty.
+
+### Build and verify the assets
+
+CI checks the code. Publishing is manual. On Linux amd64, build from the reviewed commit and keep the notes outside the upload directory.
+
+```sh
+work=$(mktemp -d)
+out="$work/assets"
+deb="muster_${version}-1_amd64.deb"
+cargo fetch --locked
+python3 dist/verify-release.py "$out"
+"$out/muster-linux-x86_64" --version
+cat "$out/provenance.json"
+```
+
+Check that the two build hashes match, the commit matches `git rev-parse HEAD` and `dirty` is false. The script creates the executable, archive, SBOM, provenance and manifest. Package the verified executable separately as `/usr/bin/muster` in the unsigned Debian package. Place it at `$out/$deb`. Check the package version, architecture and contents before extending the unsigned manifest.
+
+```sh
+dpkg-deb -f "$out/$deb" Version Architecture
+dpkg-deb -x "$out/$deb" "$work/unpacked"
+cmp "$out/muster-linux-x86_64" "$work/unpacked/usr/bin/muster"
+(
+  cd "$out" &&
+  sha256sum "$deb" > "$deb.sha256" &&
+  cat "$deb.sha256" >> SHA256SUMS &&
+  sha256sum -c SHA256SUMS
+)
+```
+
+### Write and publish the GitHub release
+
+Use [v0.14.0](https://github.com/Rusty-Gopher/muster/releases/tag/v0.14.0) as the layout reference. Save the Markdown in `$work/notes.md`. Review it alongside the previous release.
+
+1. Title the release **Muster vX.Y.Z — short feature summary**. Start the body with a level-two feature heading, a concrete first action and short bullets for shortcuts, changed defaults and compatibility.
+2. Link the tour and guide using the new tag in both GitHub URLs.
+3. Use the exact heading `## Upgrade on Ubuntu 24.04+ or Debian 13+ (amd64)`. Link the unsigned package directly under `releases/download/$tag/$deb` with both variables expanded.
+4. Include a fenced shell block that enters Downloads, checks the literal line from `$out/$deb.sha256` with `sha256sum -c -`, installs with `sudo apt install ./PACKAGE` and runs `/usr/bin/muster --version`. Chain commands with `&&`. Replace every placeholder and test the block in a clean environment.
+5. Give the expected version, explain that existing sessions keep their servers and show a fresh session name. Finish with the portable archive contents and SHA256SUMS coverage.
+
+After all checks pass, tag only the reviewed commit. Stop if the tag already exists. Replace the summary before creating the draft.
+
+```sh
+summary='Short feature summary'
+git tag "$tag" HEAD &&
+git push origin "refs/tags/$tag" &&
+gh release create "$tag" "$out"/* --verify-tag --draft \
+  --title "Muster $tag — $summary" --notes-file "$work/notes.md"
+gh release view "$tag" --web
+```
+
+Review the rendered draft, links, filenames and checksum. Publish with `gh release edit "$tag" --draft=false`. Download the published assets with `gh release download "$tag" -D "$work/download"` and run `(cd "$work/download" && sha256sum -c SHA256SUMS && sha256sum -c "$deb.sha256")`. Check the direct package link and version output. For a notes-only correction, use `gh release edit "$tag" --notes-file "$work/notes.md"` and verify the published text. Keep the tag and assets unchanged.

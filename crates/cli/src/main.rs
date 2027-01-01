@@ -26,47 +26,61 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "muster - terminal multiplexer for Linux
 
-Usage:
+Usage: muster [-s NAME] [COMMAND]
+
+Sessions
   muster               attach, starting the server if needed
-  Inside Muster        Ctrl+B then a to choose a fleet and open its actions
-  muster --fleet       show clusters and save this preference
-  muster --no-fleet    hide clusters and save this preference
-  muster setup         add a cluster or import inventory
-  muster config path|status|edit|backup    manage user settings
-  muster inventory path|edit|import FILE
-  muster cluster add|edit NAME|test NAME|remove NAME|kube NAME
-  muster runbook init|add|edit|import FILE
+  muster -s NAME ...   use the named session instead of the default one
   muster attach        attach to a running server
   muster ls            list workspaces and tabs
   muster sessions [list]     pick a running or saved session, or start a new one
   muster sessions new NAME [--fresh]   start a session, optionally with default settings
-  muster done         report command completion from a Muster pane
+  muster restore       preview the saved layout without launching it
+  muster kill-server   stop the server and every pane
+
+Projects and Git
+  muster template new NAME     create a split workspace in the current project
+  muster template show NAME    preview local and SSH panes without launching
+  muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
   muster git          show branch and changed entry count
   muster review [--staged] [--view]   show local tracked changes
   muster worktree list | pick | open PATH   list roots or start a shell in one
   muster worktree new BRANCH PATH   create a new branch and worktree
-  muster restore       preview the saved layout without launching it
+
+Agents and notifications
   muster resume codex|claude [UUID]   resume an agent in this directory
-  muster doctor        check sockets, config, clipboard, SSH and kernel settings
-  muster monitor CLUSTER nodes|pods|deployments|metrics [--alert]   read stdin
+  muster setup codex   preview and optionally install Codex status hooks
+  muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
+  muster done         report command completion from a Muster pane
+
+Fleet and inventory
+  Inside Muster        Ctrl+B then a to choose a fleet and open its actions
+  muster --fleet       show clusters and save this preference
+  muster --no-fleet    hide clusters and save this preference
+  muster setup         add a cluster or import inventory
+  muster inventory path|edit|import FILE
+  muster inventory init|validate|list|show NAME   manage local SSH inventory
+  muster cluster add|edit NAME|test NAME|remove NAME|kube NAME
+  muster ssh CLUSTER/HOST    open an inventory workspace
+  muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
+  muster fleet dashboard CLUSTER[/HOST]    sample Linux CPU, memory and /var over SSH
+  muster fleet health CLUSTER[/HOST] [--jobs N]    check SSH access, 8 hosts at a time
+  muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
+
+Kubernetes and OpenShift
   muster kube pick [--via CLUSTER/HOST] [--kubeconfig PATH] [oc|kubectl]
   muster kube run [same options] CONTEXT NS ACTION    explicit cluster query
   muster kube plan [oc|kubectl] CONTEXT NS ACTION    preview an external command
   muster incident [same options] CONTEXT NS [CLUSTER/HOST ...]   preview, then open checks and SSH
-  muster inventory init|validate|list|show NAME   manage local SSH inventory
-  muster fleet dashboard CLUSTER[/HOST]    sample Linux CPU, memory and /var over SSH
-  muster fleet health CLUSTER[/HOST] [--jobs N]    check SSH access, 8 hosts at a time
-  muster fleet keys CLUSTER[/HOST] [--check]    review or only display host keys
+  muster monitor CLUSTER nodes|pods|deployments|metrics [--alert]   read stdin
+
+Runbooks
+  muster runbook init|add|edit|import FILE
   muster runbook list [FILTER]|pick [FILTER]|show NAME|run NAME
-  muster fleet open CLUSTER [--role ROLE] [--layout tabs|grid|horizontal|vertical]
-  muster ssh CLUSTER/HOST    open an inventory workspace
-  muster template new NAME     create a split workspace in the current project
-  muster template show NAME    preview local and SSH panes without launching
-  muster open NAME     open ~/.config/muster/workspaces/NAME.toml as a workspace
-  muster -s NAME ...   use the named session instead of the default one
-  muster setup codex   preview and optionally install Codex status hooks
-  muster setup claude  show the Claude Code hooks for status marks, and install them if you say yes
-  muster kill-server   stop the server and every pane
+
+Settings and diagnostics
+  muster config path|status|edit|backup    manage user settings
+  muster doctor        check sockets, config, clipboard, SSH and kernel settings
   muster --version
   muster --help
 
@@ -411,8 +425,13 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(line) => {
-            if !line.is_empty() {
-                println!("{line}");
+            // A pager or head may finish before consuming the entire diff.
+            if !line.is_empty()
+                && let Err(error) = writeln!(std::io::stdout().lock(), "{line}")
+                && error.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                eprintln!("muster: {error}");
+                return ExitCode::FAILURE;
             }
             ExitCode::SUCCESS
         }
