@@ -2,11 +2,27 @@
 
 A Linux terminal multiplexer for local shells, SSH fleets and Kubernetes. Keep each cluster in its own workspace and reconnect after you detach.
 
-[Download v0.15.0](https://github.com/Rusty-Gopher/muster/releases/tag/v0.15.0) · [Install or upgrade](GUIDE.md#install) · [Full guide](GUIDE.md)
+[Download v0.15.1](https://github.com/Rusty-Gopher/muster/releases/tag/v0.15.1) · [Install or upgrade](GUIDE.md#install) · [Full guide](GUIDE.md)
+
+## Start a session
+
+Run `muster` to open or reconnect to your default session. For a named session, run `muster -s lab`.
+
+Press **Ctrl+B**, release both keys, then press a shortcut.
+
+| Key | Action |
+| --- | --- |
+| `?` | Search keyboard shortcuts |
+| `c` | Open a tab |
+| `v` / `-` | Split right or below |
+| `w` | Switch workspaces |
+| `q` | Detach and leave shells running |
+
+Run `muster --help` for commands or `muster sessions` to choose a session.
 
 ## Open a fleet
 
-1. Run `muster`. Press **Ctrl+B**, release, then press **a**.
+1. Press **Ctrl+B**, then **a** to find a cluster, even with the sidebar hidden.
 2. On first use, press **Enter** to add a cluster. Save it, press **Ctrl+B** then **Shift+R** to reload, and reopen the picker.
 3. Type part of a cluster name and press **Enter**. Choose an action below.
 
@@ -19,11 +35,7 @@ A Linux terminal multiplexer for local shells, SSH fleets and Kubernetes. Keep e
 
 ![Choosing an SSH fleet, filtering workers and switching to a Kubernetes cluster](assets/tui-tour.gif)
 
-## Manage several clusters
-
-- Click **+ Add cluster** for each fleet. **Import inventory** replaces the whole file.
-- **Ctrl+B** then **a** finds any cluster, even with the sidebar hidden. Browsing opens no connections.
-- **Ctrl+B** then **w** switches workspaces. **Ctrl+B** then **q** detaches. Run `muster` to reconnect.
+Use **+ Add cluster** to extend your inventory. **Import inventory** replaces the whole file.
 
 ## Where files live
 
