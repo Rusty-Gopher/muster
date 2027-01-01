@@ -3904,12 +3904,14 @@ fn first_run_sidebar_wizard_and_kube_only_cluster() {
     assert!(!a.text().contains("Open grid"));
     a.keys("\r");
     a.prefix("F");
-    a.settle();
+    // The confirmation frame follows the preference write, even on a busy runner.
+    a.wait_bar("Clusters hidden");
     assert!(!a.text().contains("CLUSTERS"));
     let pref = s.dir.join("muster/fleet.visible");
     assert_eq!(std::fs::read_to_string(&pref).unwrap().trim(), "off");
     a.prefix("F");
-    a.wait_for("CLUSTERS");
+    a.wait_bar("Clusters shown");
+    assert!(a.text().contains("CLUSTERS"));
     assert_eq!(std::fs::read_to_string(&pref).unwrap().trim(), "on");
     assert!(
         muster(&s.dir, &["inventory", "list"])
